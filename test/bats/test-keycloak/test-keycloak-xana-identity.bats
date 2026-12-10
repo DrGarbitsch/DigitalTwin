@@ -90,7 +90,8 @@ entity_status() {  # entity_status <token>: HTTP status of reading the test enti
 }
 
 create_user() {  # create_user <admin-like token> <username>: prints the new user's id
-    admin_api "$1" POST /users "{\"username\":\"$2\",\"enabled\":true,\"credentials\":[{\"type\":\"password\",\"value\":\"${TEST_PASSWORD}\",\"temporary\":false}]}" > /dev/null
+    # the realm's user profile requires e-mail, first and last name, or sign-in is refused
+    admin_api "$1" POST /users "{\"username\":\"$2\",\"enabled\":true,\"email\":\"$2@example.com\",\"firstName\":\"Test\",\"lastName\":\"$2\",\"credentials\":[{\"type\":\"password\",\"value\":\"${TEST_PASSWORD}\",\"temporary\":false}]}" > /dev/null
     admin_api "$1" GET "/users?username=$2&exact=true" > /dev/null
     answer | jq -r '.[0].id'
 }
@@ -213,12 +214,12 @@ teardown_file() {
     [ "$(entity_status "${user_token}")" = 200 ]
 }
 
-@test "the user-admin client cannot grant admin roles" {
+@test "the user-admin client cannot grant admin roles it does not hold" {
     admin=$(admin_token)
     id=$(create_user "${admin}" "${TEST_USER_PREFIX}escalation")
     rm=$(client_uuid "${admin}" realm-management)
     token=$(client_token xana-user-admin)
-    for name in realm-admin manage-users; do
+    for name in realm-admin manage-realm manage-clients; do
         role=$(client_role "${admin}" "${rm}" "${name}")
         status=$(admin_api "${token}" POST "/users/${id}/role-mappings/clients/${rm}" "[${role}]")
         [ "${status}" = 403 ]

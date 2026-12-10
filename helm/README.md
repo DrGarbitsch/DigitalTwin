@@ -129,9 +129,10 @@ service accounts only. XANA's chart reads their Secrets in namespace `iff`:
 | `xana` | `keycloak-client-secret-xana` | `scorpio` `Factory-Reader`: automatic diagnostic runs and live updates |
 | `xana-user-admin` | `keycloak-client-secret-xana-user-admin` | `realm-management` `view-users`, `query-users`, `manage-users`, `view-clients`, `view-realm`: user management |
 
-Keycloak refuses to let `xana-user-admin` give `realm-management` roles, so it can't make
-anyone an administrator of the realm; XANA refuses every role but `Factory-Admin`,
-`Factory-Reader` and `kms-admin`.
+Keycloak refuses to let `xana-user-admin` give an admin role it does not hold, such as
+`realm-admin`, `manage-realm` or `manage-clients`; it could give its own five, so keep its
+Secret as private as an administrator's password. XANA refuses every role but
+`Factory-Admin`, `Factory-Reader` and `kms-admin`.
 
 **Rotating a client secret:** in Keycloak, *Clients* → the client → *Credentials* →
 *Regenerate*; write the new secret to the client's Secret, for example
