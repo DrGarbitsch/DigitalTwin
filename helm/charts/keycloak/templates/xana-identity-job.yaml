@@ -44,6 +44,7 @@ spec:
           SCORPIO="{{ .Values.keycloak.scorpio.client }}"
           FUSEKI="{{ .Values.keycloak.fuseki.client }}"
           REALM_USER="{{ .Values.keycloak.realmTestUser.username }}"
+          MQTT_BROKER="{{ .Values.keycloak.oisp.mqttBroker.client }}"
           export KC_OPTS="-Xms32m -Xmx128m"
           kc() { /opt/keycloak/bin/kcadm.sh "$@" --config /tmp/kcadm.config; }
           until kc config credentials --server "${KEYCLOAK_URL}" --realm master \
@@ -116,6 +117,22 @@ spec:
             kc add-roles -r "${REALM}" --uusername "service-account-${XANA_ID}" \
               --cclientid "${SCORPIO}" --rolename Factory-Reader --rolename Subscriber
             echo "client ${XANA_ID}: service account holds Factory-Reader and Subscriber on ${SCORPIO}"
+          fi
+          # the MQTT bridge accepts only tokens for ${MQTT_BROKER}; added to a xana that exists without it
+          id=$(client_id "${XANA_ID}")
+          if [ -z "${id}" ]; then
+            echo "client ${XANA_ID}: missing, its mapper mqtt-broker-audience skipped"
+          else
+            mappers=$(kc get "clients/${id}/protocol-mappers/models" -r "${REALM}" --fields name --format csv --noquotes)
+            if printf '%s\n' "${mappers}" | grep -qx mqtt-broker-audience; then
+              echo "client ${XANA_ID}: mapper mqtt-broker-audience present"
+            else
+              kc create "clients/${id}/protocol-mappers/models" -r "${REALM}" -f - > /dev/null <<EOF_MAPPER
+          {"name": "mqtt-broker-audience", "protocol": "openid-connect", "protocolMapper": "oidc-audience-mapper",
+           "config": {"included.client.audience": "${MQTT_BROKER}", "access.token.claim": "true", "id.token.claim": "false"}}
+          EOF_MAPPER
+              echo "client ${XANA_ID}: mapper mqtt-broker-audience added, its tokens are for ${MQTT_BROKER}"
+            fi
           fi
           if service_client "${USER_ADMIN_ID}" "${USER_ADMIN_SECRET}" '["roles"]'; then
             kc add-roles -r "${REALM}" --uusername "service-account-${USER_ADMIN_ID}" \

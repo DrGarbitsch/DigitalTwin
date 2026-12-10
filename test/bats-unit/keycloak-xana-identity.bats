@@ -110,6 +110,19 @@ job() {
     [ "${status}" -ne 0 ]
 }
 
+@test "xana's tokens are for the MQTT broker, through the mapper scorpio has" {
+    mapper() {  # mapper <clientId>: its mqtt-broker-audience mapper without the id
+        jq -c '.protocolMappers[]? | select(.name == "mqtt-broker-audience") | del(.id)' <<<"$(client "$1")"
+    }
+    m=$(mapper xana)
+    [ -n "${m}" ]
+    [ "$(jq -r .protocolMapper <<<"${m}")" = oidc-audience-mapper ]
+    [ "$(jq -r '.config["included.client.audience"]' <<<"${m}")" = mqtt-broker ]
+    [ "$(jq -r '.config["access.token.claim"]' <<<"${m}")" = true ]
+    [ "$(jq -r '.config["id.token.claim"]' <<<"${m}")" = false ]
+    [ "$(jq -S . <<<"${m}")" = "$(jq -S . <<<"$(mapper scorpio)")" ]
+}
+
 @test "xana's service account holds exactly scorpio's Factory-Reader and Subscriber" {
     u=$(user service-account-xana)
     [ "$(jq -r .serviceAccountClientId <<<"${u}")" = xana ]
@@ -169,6 +182,20 @@ job() {
     # the mapping follows service_client, which returns 0 for a client that exists
     grep -A3 'if service_client "${XANA_ID}"' <<<"${script}" \
         | grep -qE -- '--cclientid "\$\{SCORPIO\}" --rolename Factory-Reader --rolename Subscriber'
+}
+
+@test "the Job adds the mqtt-broker audience mapper to a xana that has none of that name" {
+    [ -n "$(job)" ]
+    script=$(jq -r '.spec.template.spec.containers[0].args | join("\n")' <<<"$(job)")
+    grep -qx 'MQTT_BROKER="mqtt-broker"' <<<"${script}"
+    # looked up by name on every run, so a retry or a second run adds nothing
+    grep -qE 'kc get "clients/\$\{id\}/protocol-mappers/models"' <<<"${script}"
+    grep -qE 'grep -qx mqtt-broker-audience' <<<"${script}"
+    grep -qE 'kc create "clients/\$\{id\}/protocol-mappers/models"' <<<"${script}"
+    body=$(sed -n '/<<EOF_MAPPER/,/^EOF_MAPPER/p' <<<"${script}" | sed '1d;$d' | sed 's/\${MQTT_BROKER}/mqtt-broker/')
+    [ "$(jq -c '{name, protocol, protocolMapper, config}' <<<"${body}")" \
+        = '{"name":"mqtt-broker-audience","protocol":"openid-connect","protocolMapper":"oidc-audience-mapper","config":{"included.client.audience":"mqtt-broker","access.token.claim":"true","id.token.claim":"false"}}' ]
+    grep -q 'mapper mqtt-broker-audience added' <<<"${script}"
 }
 
 @test "the Job's script neither traces nor prints a secret" {

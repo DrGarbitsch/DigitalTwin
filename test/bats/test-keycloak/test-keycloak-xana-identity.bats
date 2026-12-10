@@ -219,6 +219,11 @@ teardown_file() {
     [ "${status}" -ne 0 ]
 }
 
+@test "the xana token is for the MQTT broker" {
+    jq -e '.aud | if type == "array" then . else [.] end | index("mqtt-broker")' \
+        <<<"$(claims "$(client_token xana)")" > /dev/null
+}
+
 @test "the xana client reads an entity" {
     [ "$(entity_status "$(client_token xana)")" = 200 ]
 }

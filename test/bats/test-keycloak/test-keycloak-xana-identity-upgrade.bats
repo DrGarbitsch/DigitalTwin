@@ -18,7 +18,9 @@
 # (openspec keycloak-xana-user-management, contracts/platform-identity): this
 # removes what the Job adds from the running realm, runs the release's own hook
 # Job twice, and checks that everything is back, that the second run changes
-# nothing, and that what exists is left as it is.
+# nothing, and that what exists is left as it is. Then it removes, one at a time,
+# what a platform installed with an earlier xana lacks (scorpio's Subscriber,
+# xana's mqtt-broker audience mapper) and checks that the Job adds it back.
 
 NAMESPACE=iff
 REALM=iff
@@ -59,6 +61,13 @@ delete_subscriber_role() {  # removes scorpio's Subscriber, and so every mapping
     fi
 }
 
+delete_xana_audience() {  # removes xana's mqtt-broker-audience mapper, if it has one
+    local xana mapper
+    xana=$(client_uuid xana)
+    mapper=$(api GET "/clients/${xana}/protocol-mappers/models" | jq -r '.[] | select(.name == "mqtt-broker-audience") | .id')
+    [ -z "${mapper}" ] || api DELETE "/clients/${xana}/protocol-mappers/models/${mapper}"
+}
+
 realm_user_id() {
     api GET "/users?username=realm_user&exact=true" | jq -r '.[0].id'
 }
@@ -81,9 +90,12 @@ state() {  # what the Job is responsible for, comparable between runs
         --argjson realmUser "$(api GET "/users/$(realm_user_id)/role-mappings/realm" | jq -c '[.[].name] | sort')" \
         --argjson subscriber "$(api GET "/clients/$(client_uuid scorpio)/roles/Subscriber" | jq -c '{name, description}')" \
         --argjson clients "$(jq -n --arg a "${xana}" --arg b "${uadmin}" '[$a, $b]')" \
+        --argjson xanaClient "$(api GET "/clients/${xana}" | jq -c 'del(.protocolMappers)')" \
+        --argjson xanaSecret "$(api GET "/clients/${xana}/client-secret" | jq -c .value)" \
+        --argjson xanaMappers "$(api GET "/clients/${xana}/protocol-mappers/models" | jq -c 'map(del(.id)) | sort_by(.name)')" \
         --argjson xanaRoles "$(api GET "/users/$(api GET "/clients/${xana}/service-account-user" | jq -r .id)/role-mappings" | jq -c '.clientMappings | map_values([.mappings[].name] | sort)')" \
         --argjson adminRoles "$(api GET "/users/$(api GET "/clients/${uadmin}/service-account-user" | jq -r .id)/role-mappings" | jq -c '.clientMappings | map_values([.mappings[].name] | sort)')" \
-        '{$roles, $realmUser, $subscriber, $clients, $xanaRoles, $adminRoles}'
+        '{$roles, $realmUser, $subscriber, $clients, $xanaClient, $xanaSecret, $xanaMappers, $xanaRoles, $adminRoles}'
 }
 
 setup_file() {
@@ -116,6 +128,12 @@ setup_file() {
     run_hook_job
     TOKEN=$(admin_token)
     state > "${BATS_FILE_TMPDIR}/third"
+    # a platform installed with the earlier xana: the client exists without the MQTT audience
+    delete_xana_audience
+    state > "${BATS_FILE_TMPDIR}/without-audience"
+    run_hook_job
+    TOKEN=$(admin_token)
+    state > "${BATS_FILE_TMPDIR}/fourth"
 }
 
 teardown_file() {
@@ -172,4 +190,27 @@ setup() {
 @test "an existing xana without Subscriber gets it, and nothing else changes" {
     [ "$(jq -c '.xanaRoles.scorpio' "${BATS_FILE_TMPDIR}/third")" = '["Factory-Reader","Subscriber"]' ]
     [ "$(jq -S . "${BATS_FILE_TMPDIR}/third")" = "$(jq -S . "${BATS_FILE_TMPDIR}/expected")" ]
+}
+
+@test "the Job gives a xana it creates the mqtt-broker audience mapper" {
+    jq -e '[.xanaMappers[] | select(.name == "mqtt-broker-audience")] | length == 1 and (.[0]
+            | .protocolMapper == "oidc-audience-mapper"
+              and .config["included.client.audience"] == "mqtt-broker"
+              and .config["access.token.claim"] == "true"
+              and .config["id.token.claim"] == "false")' "${BATS_FILE_TMPDIR}/first" > /dev/null
+}
+
+@test "an existing xana without the audience mapper gets it back, and nothing else changes" {
+    jq -e '[.xanaMappers[] | select(.name == "mqtt-broker-audience")] | length == 0' \
+        "${BATS_FILE_TMPDIR}/without-audience" > /dev/null
+    [ "$(jq -S . "${BATS_FILE_TMPDIR}/fourth")" = "$(jq -S . "${BATS_FILE_TMPDIR}/expected")" ]
+    token=$(curl -sf -X POST "${KEYCLOAK_URL}/realms/${REALM}/protocol/openid-connect/token" \
+            --data-urlencode grant_type=client_credentials \
+            --data-urlencode "client_id=$(secret_value keycloak-client-secret-xana CLIENT_ID)" \
+            --data-urlencode "client_secret=$(secret_value keycloak-client-secret-xana CLIENT_SECRET)" \
+        | jq -r .access_token)
+    payload=$(cut -d. -f2 <<<"${token}" | tr '_-' '/+')
+    while [ $(( ${#payload} % 4 )) -ne 0 ]; do payload="${payload}="; done
+    base64 -d <<<"${payload}" 2>/dev/null \
+        | jq -e '.aud | if type == "array" then . else [.] end | index("mqtt-broker")' > /dev/null
 }

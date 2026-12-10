@@ -127,7 +127,7 @@ service accounts only. XANA's chart reads their Secrets in namespace `iff`:
 
 | Client | Secret (keys `CLIENT_ID`, `CLIENT_SECRET`) | Rights |
 |---|---|---|
-| `xana` | `keycloak-client-secret-xana` | `scorpio` `Factory-Reader` and `Subscriber`: automatic diagnostic runs, and the subscriptions of live updates and machine events |
+| `xana` | `keycloak-client-secret-xana` | `scorpio` `Factory-Reader` and `Subscriber`: automatic diagnostic runs, and the subscriptions of live updates and machine events. Its tokens also carry the audience `mqtt-broker` (mapper `mqtt-broker-audience`, as on `scorpio`), so the MQTT broker accepts them, with what the MQTT bridge grants every `Factory-Reader`: subscribing to the realm's SparkplugB topics, not publishing there |
 | `xana-user-admin` | `keycloak-client-secret-xana-user-admin` | `realm-management` `view-users`, `query-users`, `manage-users`, `view-clients`, `view-realm`: user management |
 
 Keycloak refuses to let `xana-user-admin` give an admin role it does not hold, such as

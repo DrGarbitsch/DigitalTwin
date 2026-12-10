@@ -656,6 +656,15 @@ spec:
         defaultClientScopes:
           - roles
           - type
+        # the MQTT bridge accepts only tokens for its client, as scorpio's are
+        protocolMappers:
+        - name: mqtt-broker-audience
+          protocol: openid-connect
+          protocolMapper: oidc-audience-mapper
+          config:
+            included.client.audience: {{ .Values.keycloak.oisp.mqttBroker.client }}
+            access.token.claim: "true"
+            id.token.claim: "false"
         {{ if $xanasecret }}
         secret: {{ $xanasecret.data.CLIENT_SECRET | b64dec }}
         {{ else }}
