@@ -90,9 +90,11 @@ as `gh-1328-kms-deployer` argued against reusing the `ngsild-updates` secret: a 
 read secret must not be able to create users, and Keycloak can tell the callers apart.
 
 Keycloak refuses to map a `realm-management` role the caller does not hold, so
-`xana-user-admin` cannot make anyone an administrator of the realm. It can map any
-other role, including `Tenant-Admin`; XANA's backend refuses that (its allowlist), and
-only XANA's namespace holds the secret.
+`xana-user-admin` cannot give `realm-admin`, `manage-realm` or `manage-clients`. It can
+map the five roles it holds (measured on k3d: `manage-users` is accepted), any other
+role, and `Tenant-Admin`; XANA's backend refuses all of them (its allowlist), and only
+XANA's namespace holds the secret. A leaked secret therefore lets an attacker create a
+lasting user administrator, but no realm administrator.
 
 Alternatives: one `xana` client with both duties (one secret fewer, mixed duties); the
 superuser's own token against the admin API with `Tenant-Admin` as a composite of the

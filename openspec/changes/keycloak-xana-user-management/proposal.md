@@ -74,6 +74,7 @@ hand or is missing.
   relies on: the role names, the client names and the Secret names and keys.
 - Security: a new standing secret that can manage the realm's users. It sits in a
   Secret of the platform namespace and is copied only into XANA's namespace by XANA's
-  chart; the service account cannot grant `realm-management` roles, because Keycloak
-  refuses to map admin roles the caller does not hold.
+  chart; the service account cannot grant `realm-admin` or any other admin role it
+  does not hold, because Keycloak refuses that; it could grant its own five, which XANA
+  refuses.
 - No change for running clients: existing clients, roles and users are left as they are.

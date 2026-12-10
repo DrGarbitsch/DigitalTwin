@@ -103,9 +103,9 @@ realm's clients, roles or settings, nor any data role.
 - **WHEN** a token of `xana-user-admin` creates a user in the realm and gives it `scorpio`'s `Factory-Reader`
 - **THEN** Keycloak accepts both, and the user's token for `scorpio` carries `Factory-Reader`
 
-#### Scenario: The user-admin client cannot grant admin roles
+#### Scenario: The user-admin client cannot grant admin roles it does not hold
 
-- **WHEN** a token of `xana-user-admin` tries to give a user the `realm-management` role `realm-admin` or `manage-users`
+- **WHEN** a token of `xana-user-admin` tries to give a user the `realm-management` role `realm-admin`, `manage-realm` or `manage-clients`
 - **THEN** Keycloak refuses it, and the user's roles are unchanged
 
 #### Scenario: The user-admin client cannot change the realm
