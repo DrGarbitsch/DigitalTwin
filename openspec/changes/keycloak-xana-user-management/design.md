@@ -116,7 +116,8 @@ what is missing: the realm roles `kms-admin` and
 `Tenant-Admin`; `Factory-Admin` and `Factory-Reader` on `scorpio` and `fuseki`;
 `Subscriber` on `scorpio`;
 `Tenant-Admin` for `realm_user` (if the user exists); each client (with its secret from
-its Secret) and its service account's role mappings. An existing client keeps its
+its Secret) and its service account's role mappings; `xana`'s audience mapper for
+`mqtt-broker` (decision 8). An existing client keeps its
 settings and secret, but its service account is given the roles it lacks, so that a run
 that stopped after creating a client completes it on the retry. Adding a role mapping
 the user holds already changes nothing, so the Job may run on every upgrade. The Job
@@ -166,6 +167,33 @@ Alternatives:
 NGSI-LD; `contracts/context-broker` states it and stops listing `Subscriber` among the
 roles the platform does not rely on.
 
+### 8. `xana`'s tokens carry the audience `mqtt-broker`
+
+XANA's live updates also connect to the platform's MQTT broker (EMQX) with a `xana`
+token as the password (username `xana-explorer`). EMQX asks the MQTT bridge's auth
+service (`KafkaBridge/lib/authService/authenticate.js`), whose Keycloak adapter is
+configured for the client `mqtt-broker` with `verify-token-audience: true`: a token
+whose `aud` does not contain `mqtt-broker` is refused ("Token decoding error").
+Measured on k3d: a `xana` token has `aud` `["scorpio","account"]` and is refused; an
+operator's token of the `scorpio` client has `["mqtt-broker","account"]`, because
+`scorpio` has the protocol mapper `mqtt-broker-audience` (`oidc-audience-mapper`,
+included client audience `mqtt-broker`, in the access token only).
+
+`xana` gets the same mapper, in the realm import, and the Job adds it to an existing
+`xana` that has no mapper of that name; it touches no other setting of the client. The
+audience gives no new rights: the bridge treats a token with `scorpio`'s
+`Factory-Reader` as a factory user and grants it its existing `_factory_reader` ACL,
+the one an operator with `Factory-Reader` already gets through `scorpio`: subscribing
+to the SparkplugB topics of its realm; a publish there is dropped.
+
+Alternatives:
+
+- Turning off `verify-token-audience` in the bridge: every token of the realm, for any
+  client, would be accepted by the MQTT broker. Rejected.
+- Adding the audience through a client scope given to `xana`: one more object to create
+  and check on existing realms, for one client; the mapper on the client is what
+  `scorpio` does.
+
 ## Architectural implications
 
 - `contracts/platform-identity` becomes the place that names the realm's roles and the
@@ -186,7 +214,11 @@ roles the platform does not rely on.
   Job logs that it exists, and XANA's health shows what fails.
 - [`realm_user` was renamed or removed on a platform] → the Job skips the assignment
   and logs it; the documentation says how to give `Tenant-Admin` by hand.
-- [The secret of `xana` leaks] → an attacker reads the factory's data and can create,
+- [The Job adds the mapper to a hand-made `xana`] → the one addition it makes to an
+  existing client; it only widens the token's audience to the MQTT broker, which then
+  grants what the client's roles allow.
+- [The secret of `xana` leaks] → an attacker reads the factory's data, also from the
+  MQTT broker's SparkplugB topics, and can create,
   change or delete any subscription, sending the data to an endpoint of their choice or
   stopping XANA's and other components' notifications; no entity can be changed.
 - [The secret of `xana-user-admin` leaks] → an attacker can create users with any

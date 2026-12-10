@@ -122,6 +122,35 @@ in particular not `Factory-Admin`.
 - **WHEN** a password grant is attempted for the `xana` client
 - **THEN** Keycloak refuses it
 
+### Requirement: XANA's client is accepted by the platform's MQTT broker
+
+The access tokens of `xana` SHALL carry `mqtt-broker` in their audience, as those of
+`scorpio` do, so that the MQTT bridge, which accepts only tokens for that audience,
+lets XANA connect to the MQTT broker for its live updates. This SHALL hold on a new
+realm and, after the chart's upgrade, for an existing `xana`. It SHALL give `xana` no
+right beyond the bridge's for `Factory-Reader`: subscribing to its realm's SparkplugB
+topics, not publishing there.
+
+#### Scenario: The xana token is for the MQTT broker
+
+- **WHEN** a token is fetched with the client credentials from `keycloak-client-secret-xana`
+- **THEN** its `aud` claim contains `mqtt-broker`
+
+#### Scenario: The MQTT broker accepts a xana token
+
+- **WHEN** a client connects to the platform's MQTT broker with the username `xana-explorer` and that token as its password, and subscribes to a SparkplugB topic of the realm (`spBv1.0/<realm>/DDATA/<gateway>/<device>`), and the broker's admin then publishes a message on that topic
+- **THEN** the connection and the subscription are accepted, and the subscriber receives the message
+
+#### Scenario: The xana token publishes no device data
+
+- **WHEN** a client connected with a `xana` token publishes on a SparkplugB topic of the realm
+- **THEN** the broker drops the message, and a subscriber of that topic receives nothing
+
+#### Scenario: An upgraded xana gets the audience
+
+- **WHEN** the chart is upgraded on a platform whose client `xana` exists without the audience of `mqtt-broker`
+- **THEN** afterwards a `xana` token's `aud` contains `mqtt-broker`, and the client's other settings, its secret and its service account's roles are unchanged
+
 ### Requirement: XANA's client for user management has only user rights
 
 The realm SHALL contain a confidential client `xana-user-admin` with a service account
@@ -173,7 +202,7 @@ On a platform whose realm exists, upgrading the Keycloak chart SHALL create the
 clients `xana` and `xana-user-admin` if they are missing, with the secrets from their
 Secrets, and SHALL give their service accounts the roles above where they lack them, also when a
 client exists already.
-It SHALL only add: it SHALL change no setting or secret of an existing client and
+It SHALL only add: it SHALL change no setting or secret of an existing client but `xana`'s audience, and
 remove no client, role, user or role mapping. Repeating the upgrade SHALL change
 nothing further.
 
@@ -195,7 +224,7 @@ nothing further.
 #### Scenario: A client that exists is left alone
 
 - **WHEN** the chart is upgraded on a realm in which a client `xana` exists already
-- **THEN** that client's settings and secret are unchanged
+- **THEN** that client's settings and secret are unchanged, except that the audience mapper of `mqtt-broker` is added if it was missing
 
 ### Requirement: How to give the roles is documented
 

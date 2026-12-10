@@ -29,7 +29,9 @@ hand or is missing.
 - New confidential client `xana` with a service account that holds `scorpio`'s
   `Factory-Reader` and `Subscriber` directly (not through the `factory-admin` client
   scope): it reads live data and subscribes to it for XANA's live updates and machine
-  events, and changes no entity. Its Secret is
+  events, and changes no entity. Its tokens carry the audience `mqtt-broker`, as the
+  `scorpio` client's do, so that the platform's MQTT broker accepts them for XANA's live
+  updates. Its Secret is
   `keycloak-client-secret-xana` (`CLIENT_ID`, `CLIENT_SECRET`), the name XANA's chart
   already looks for.
 - New confidential client `xana-user-admin` with a service account that holds only the
@@ -37,7 +39,8 @@ hand or is missing.
   and `view-realm`, never `realm-admin`. Its Secret is
   `keycloak-client-secret-xana-user-admin` (`CLIENT_ID`, `CLIENT_SECRET`).
 - On a platform whose realm exists, a post-upgrade Job adds what is missing (roles,
-  `realm_user`'s `Tenant-Admin`, the two clients and their service-account roles) through
+  `realm_user`'s `Tenant-Admin`, the two clients, their service-account roles and
+  `xana`'s audience mapper for `mqtt-broker`) through
   the admin API, and changes or removes nothing that exists.
 - `helm/README.md` documents the roles, what each allows, how the first superuser
   exists, and how to give the roles: in XANA's user management, or by hand in Keycloak.
@@ -77,6 +80,11 @@ hand or is missing.
 - Measured on k3d: a `xana` token with only `Factory-Reader` reads entities and lists
   subscriptions (`200`) but is refused a subscription create (`403`), so XANA's live
   updates and machine events, which run on `xana`, cannot start.
+- Measured on k3d: XANA connects to the MQTT broker with a `xana` token (username
+  `xana-explorer`), and the MQTT bridge, which checks the audience `mqtt-broker`
+  (`verify-token-audience`), refuses it with "Token decoding error": the token's `aud`
+  is `["scorpio","account"]`, while an operator's token of the `scorpio` client carries
+  `mqtt-broker` through the client's audience mapper.
 - Components: `helm/charts/keycloak` (realm import, Secrets, a post-upgrade Job),
   `helm/common.gotmpl` and `helm/values.yaml.gotmpl` (two client secrets and the client
   names), `helm/README.md`, the chart's unit tests (`test/bats-unit`), the Keycloak
