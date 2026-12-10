@@ -81,9 +81,10 @@ Alternative: a new name `KMS-deployer`, which breaks every hand-made assignment.
 
 ### 4. Two clients for XANA, not one
 
-`xana` reads data for automatic runs (`scorpio` `Factory-Reader`, given to the service
-account directly, and without the `factory-admin` client scope, whose mapper would give
-it `Factory-Admin`). `xana-user-admin` manages users with
+`xana` reads data for automatic runs and subscribes to it for live updates and machine
+events (`scorpio` `Factory-Reader` and `Subscriber`, given to the service account
+directly, and without the `factory-admin` client scope, whose mapper would give it
+`Factory-Admin`; decision 7). `xana-user-admin` manages users with
 `view-users`, `query-users`, `manage-users`, `view-clients` (to find the role ids of
 `scorpio` and `fuseki`) and `view-realm` (realm roles). The two duties get two secrets,
 as `gh-1328-kms-deployer` argued against reusing the `ngsild-updates` secret: a leaked
@@ -113,6 +114,7 @@ then for each item read the live realm through the admin API (never the rendered
 `KeycloakRealmImport`, which can differ from a realm it did not create) and add only
 what is missing: the realm roles `kms-admin` and
 `Tenant-Admin`; `Factory-Admin` and `Factory-Reader` on `scorpio` and `fuseki`;
+`Subscriber` on `scorpio`;
 `Tenant-Admin` for `realm_user` (if the user exists); each client (with its secret from
 its Secret) and its service account's role mappings. An existing client keeps its
 settings and secret, but its service account is given the roles it lacks, so that a run
@@ -134,10 +136,42 @@ in `helm/common.gotmpl` (`randAlphaNum 32`), kept with `lookup` across upgrades 
 labelled for backup. The client names are values (`keycloak.xana.client`,
 `keycloak.xanaUserAdmin.client`) with the defaults above.
 
+### 7. `xana` subscribes as `Subscriber`, not as `Factory-Admin`
+
+XANA's live updates and machine events (XANA-AI-PDT change `operator-sessions`) run on
+the `xana` client and create, renew and delete NGSI-LD subscriptions (CIM 009 clauses
+5.8, 6.10 and 6.11). The broker fork allows creating, updating and deleting a
+subscription only to `Factory-Admin` and `Subscriber`, and listing subscriptions to
+`Factory-Admin` and `Factory-Reader`. Measured on k3d with a `xana` token that held only
+`Factory-Reader`: reading entities and listing subscriptions answered `200`, creating a
+subscription `403`, so neither feature could start.
+
+`xana` therefore holds `scorpio`'s `Subscriber` next to `Factory-Reader`. The chart
+creates `Subscriber` on `scorpio` (it is not in the import today) on new and existing
+realms, and the Job gives it to `xana`'s service account also when the client exists,
+so that a platform installed with the earlier `xana` is completed on its next upgrade.
+
+Alternatives:
+
+- `Factory-Admin` for `xana`: it would subscribe, but also create, change and delete
+  entities; a leaked read secret would become a write secret. Rejected for least
+  privilege.
+- Letting `Factory-Reader` subscribe (a broker patch): a subscription makes the broker
+  send the factory's data to any endpoint the subscriber names, which is more than
+  reading it, and the broker keeps no owner of a subscription, so whoever may update or
+  delete subscriptions may do so with anyone's. Every reader would get both rights.
+  Keeping them in a role of their own leaves `Factory-Reader` users unable to subscribe.
+
+`Subscriber` is a platform role rule, as `Factory-Admin` and `Factory-Reader` are, not
+NGSI-LD; `contracts/context-broker` states it and stops listing `Subscriber` among the
+roles the platform does not rely on.
+
 ## Architectural implications
 
 - `contracts/platform-identity` becomes the place that names the realm's roles and the
   clients other components rely on. XANA-AI-PDT reads the role and Secret names from it.
+- The platform relies on the broker's role `Subscriber` (`contracts/context-broker`); a
+  broker update may no longer change what it allows.
 - The realm gains a standing secret that can manage users. It is as powerful as
   `realm_user`'s `manage-users`, limited to non-admin roles by Keycloak and to XANA's
   allowlist by XANA.
@@ -152,6 +186,9 @@ labelled for backup. The client names are values (`keycloak.xana.client`,
   Job logs that it exists, and XANA's health shows what fails.
 - [`realm_user` was renamed or removed on a platform] → the Job skips the assignment
   and logs it; the documentation says how to give `Tenant-Admin` by hand.
+- [The secret of `xana` leaks] → an attacker reads the factory's data and can create,
+  change or delete any subscription, sending the data to an endpoint of their choice or
+  stopping XANA's and other components' notifications; no entity can be changed.
 - [The secret of `xana-user-admin` leaks] → an attacker can create users with any
   non-admin role. Only XANA's namespace gets a copy. Rotating it means regenerating the
   client's secret in Keycloak, writing it to the Secret and redeploying XANA, as

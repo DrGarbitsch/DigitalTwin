@@ -14,19 +14,25 @@ already.
 
 The platform's realm SHALL contain, without any manual step, the client roles
 `Factory-Admin` and `Factory-Reader` on the broker's client (`scorpio`) and on the
-Fuseki client (`fuseki`), the realm role `kms-admin` and the realm role `Tenant-Admin`.
+Fuseki client (`fuseki`), the client role `Subscriber` on `scorpio`, the realm role
+`kms-admin` and the realm role `Tenant-Admin`.
 This SHALL hold for a realm the chart creates and for a realm that existed before the
 chart was upgraded. A role that exists SHALL be left as it is.
 
 #### Scenario: A new platform has every role
 
 - **WHEN** the platform is installed and its realm is created
-- **THEN** the realm has the client roles `Factory-Admin` and `Factory-Reader` on `scorpio` and on `fuseki`, and the realm roles `kms-admin` and `Tenant-Admin`
+- **THEN** the realm has the client roles `Factory-Admin` and `Factory-Reader` on `scorpio` and on `fuseki`, the client role `Subscriber` on `scorpio`, and the realm roles `kms-admin` and `Tenant-Admin`
 
 #### Scenario: An upgraded platform gets the missing roles
 
 - **WHEN** the Keycloak chart is upgraded on a platform whose realm has no `kms-admin` and no `Tenant-Admin`
 - **THEN** after the upgrade the realm has both realm roles, and its existing roles, their descriptions and their holders are unchanged
+
+#### Scenario: An upgraded platform gets the Subscriber role
+
+- **WHEN** the Keycloak chart is upgraded on a platform whose `scorpio` client has no role `Subscriber`
+- **THEN** after the upgrade `scorpio` has the client role `Subscriber`, and its other roles and their holders are unchanged
 
 #### Scenario: A role that exists is not changed
 
@@ -37,10 +43,10 @@ chart was upgraded. A role that exists SHALL be left as it is.
 
 The roles SHALL mean the following to every component that checks them:
 `Factory-Admin` on `scorpio` may read and change the factory's data in the broker;
-`Factory-Reader` on `scorpio` may read it; the same roles on `fuseki` give the same
-rights on the Fuseki side; `kms-admin` may deploy and undeploy KMS packages;
-`Tenant-Admin` may manage the realm's users in XANA and SHALL give no data rights by
-itself. `helm/README.md` SHALL state this table.
+`Factory-Reader` on `scorpio` may read it; on `fuseki` the factory roles give the same
+rights; `kms-admin` may deploy and undeploy KMS packages; `Tenant-Admin` may manage
+the realm's users in XANA and SHALL give no data rights by itself.
+`helm/README.md` SHALL state this table.
 
 #### Scenario: Tenant-Admin alone reads no data
 
@@ -50,7 +56,21 @@ itself. `helm/README.md` SHALL state this table.
 #### Scenario: The documentation names every role
 
 - **WHEN** an operator reads the platform's Keycloak section of `helm/README.md`
-- **THEN** it lists `Factory-Admin`, `Factory-Reader`, `kms-admin` and `Tenant-Admin`, with where each lives and what it allows
+- **THEN** it lists `Factory-Admin`, `Factory-Reader`, `Subscriber`, `kms-admin` and `Tenant-Admin`, with where each lives and what it allows
+
+### Requirement: Subscriber manages subscriptions, not data
+
+`Subscriber` on `scorpio` SHALL mean, to every component that checks it, that its
+holder may create, update and delete the broker's subscriptions; it SHALL give no right
+to change entities, and it SHALL NOT be implied by `Factory-Reader`, so that a user with
+only `Factory-Reader` cannot subscribe. `helm/README.md` SHALL state it in the roles
+table. The broker's side of this rule is `contracts/context-broker`'s *Subscriber
+manages subscriptions*.
+
+#### Scenario: Factory-Reader alone does not subscribe
+
+- **WHEN** a user who holds only `scorpio`'s `Factory-Reader` creates a subscription in the broker
+- **THEN** the broker refuses it with `403`
 
 ### Requirement: The installer's user is the first superuser
 
@@ -68,22 +88,34 @@ can give the other roles. Its other roles SHALL be unchanged.
 - **WHEN** the chart is upgraded on a platform whose `realm_user` lacks `Tenant-Admin`
 - **THEN** `realm_user` holds `Tenant-Admin` afterwards, and the roles it held before
 
-### Requirement: XANA's client for automatic runs reads live data
+### Requirement: XANA's client for automatic runs reads and subscribes to live data
 
 The realm SHALL contain a confidential client `xana` with a service account and no
 browser or password sign-in. Its service account SHALL hold `scorpio`'s
-`Factory-Reader` directly, so that its tokens may read the factory's data whatever its
-client scopes map, and SHALL hold no role that changes data or users.
+`Factory-Reader` and `Subscriber` directly, so that its tokens may read the factory's
+data and manage the broker's subscriptions for XANA's live updates and machine events
+whatever its client scopes map, and SHALL hold no role that changes entities or users,
+in particular not `Factory-Admin`.
+
+#### Scenario: The xana token carries its two roles
+
+- **WHEN** a token is fetched with the client credentials from `keycloak-client-secret-xana`
+- **THEN** it carries `Factory-Reader` and `Subscriber` among its `scorpio` roles, and not `Factory-Admin`
 
 #### Scenario: The xana client reads an entity
 
 - **WHEN** a token is fetched with the client credentials from `keycloak-client-secret-xana` and an entity is read from the broker with it
 - **THEN** the broker answers with the entity
 
+#### Scenario: The xana client creates and deletes a subscription
+
+- **WHEN** the same token creates a subscription to an entity type in the broker and then deletes it
+- **THEN** the broker accepts both, with `201` and `204`
+
 #### Scenario: The xana client cannot change data
 
 - **WHEN** the same token is used to change an attribute in the broker
-- **THEN** the broker refuses the change
+- **THEN** the broker refuses the change with `403`
 
 #### Scenario: The xana client cannot sign in users
 
@@ -139,7 +171,8 @@ keep its secret across upgrades.
 
 On a platform whose realm exists, upgrading the Keycloak chart SHALL create the
 clients `xana` and `xana-user-admin` if they are missing, with the secrets from their
-Secrets, and SHALL give their service accounts the roles above where they lack them.
+Secrets, and SHALL give their service accounts the roles above where they lack them, also when a
+client exists already.
 It SHALL only add: it SHALL change no setting or secret of an existing client and
 remove no client, role, user or role mapping. Repeating the upgrade SHALL change
 nothing further.
@@ -148,6 +181,11 @@ nothing further.
 
 - **WHEN** the chart is upgraded on a platform whose realm has neither client
 - **THEN** both clients exist afterwards with the roles above, and fetching a token with each Secret's credentials succeeds
+
+#### Scenario: Upgrading a platform whose xana lacks Subscriber
+
+- **WHEN** the chart is upgraded on a platform whose client `xana` exists and whose service account holds only `scorpio`'s `Factory-Reader`
+- **THEN** the service account holds `Factory-Reader` and `Subscriber` afterwards, and the client's settings and secret are unchanged
 
 #### Scenario: Upgrading twice
 

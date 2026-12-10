@@ -20,11 +20,16 @@ hand or is missing.
     (they exist in the import today; the Job adds them where they are missing);
   - `kms-admin`, a realm role (new): may deploy and undeploy KMS packages in XANA;
   - `Tenant-Admin`, a realm role (new): the tenant's superuser, who manages the realm's
-    users in XANA. It grants no data rights by itself.
+    users in XANA. It grants no data rights by itself;
+  - `Subscriber`, a client role on `scorpio` (new): may create, update and delete the
+    broker's subscriptions, which the broker allows only to `Factory-Admin` and
+    `Subscriber`. It grants no entity writes.
 - The installer's user `realm_user` holds `Tenant-Admin`, so every platform starts with
   one superuser.
 - New confidential client `xana` with a service account that holds `scorpio`'s
-  `Factory-Reader` directly (not through the `factory-admin` client scope). Its Secret is
+  `Factory-Reader` and `Subscriber` directly (not through the `factory-admin` client
+  scope): it reads live data and subscribes to it for XANA's live updates and machine
+  events, and changes no entity. Its Secret is
   `keycloak-client-secret-xana` (`CLIENT_ID`, `CLIENT_SECRET`), the name XANA's chart
   already looks for.
 - New confidential client `xana-user-admin` with a service account that holds only the
@@ -48,7 +53,10 @@ hand or is missing.
 
 ### Modified Capabilities
 
-(none)
+- `contracts/context-broker`: the platform now relies on the broker's role
+  `Subscriber`, which a token needs, next to `Factory-Reader`, to manage subscriptions
+  without entity writes. The role leaves the list of what the platform does not rely on,
+  and a requirement states what it allows and what it refuses.
 
 ## Out of Scope
 
@@ -66,12 +74,18 @@ hand or is missing.
 
 ## Impact
 
+- Measured on k3d: a `xana` token with only `Factory-Reader` reads entities and lists
+  subscriptions (`200`) but is refused a subscription create (`403`), so XANA's live
+  updates and machine events, which run on `xana`, cannot start.
 - Components: `helm/charts/keycloak` (realm import, Secrets, a post-upgrade Job),
   `helm/common.gotmpl` and `helm/values.yaml.gotmpl` (two client secrets and the client
-  names), `helm/README.md`, the chart's unit tests (`test/bats-unit`) and the Keycloak
-  end-to-end tests (`test/bats/test-keycloak`).
+  names), `helm/README.md`, the chart's unit tests (`test/bats-unit`), the Keycloak
+  end-to-end tests (`test/bats/test-keycloak`) and the context broker's contract test
+  (`test/context-broker`).
 - Contract between components: yes. `contracts/platform-identity` is what XANA-AI-PDT
   relies on: the role names, the client names and the Secret names and keys.
+  `contracts/context-broker` gains the role `Subscriber`, which the broker fork
+  already checks; the context broker's contract test checks it.
 - Security: a new standing secret that can manage the realm's users. It sits in a
   Secret of the platform namespace and is copied only into XANA's namespace by XANA's
   chart; the service account cannot grant `realm-admin` or any other admin role it
