@@ -138,9 +138,11 @@ keep its secret across upgrades.
 ### Requirement: An existing realm gets the clients without other changes
 
 On a platform whose realm exists, upgrading the Keycloak chart SHALL create the
-clients `xana` and `xana-user-admin` and their service accounts' roles if they are
-missing, with the secrets from their Secrets, and SHALL change or remove no client,
-role, user or setting that exists. Repeating the upgrade SHALL change nothing further.
+clients `xana` and `xana-user-admin` if they are missing, with the secrets from their
+Secrets, and SHALL give their service accounts the roles above where they lack them.
+It SHALL only add: it SHALL change no setting or secret of an existing client and
+remove no client, role, user or role mapping. Repeating the upgrade SHALL change
+nothing further.
 
 #### Scenario: Upgrading a platform without the clients
 

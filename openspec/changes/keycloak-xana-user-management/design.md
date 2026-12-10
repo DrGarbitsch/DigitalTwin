@@ -113,8 +113,12 @@ what is missing: the realm roles `kms-admin` and
 `Tenant-Admin`; `Factory-Admin` and `Factory-Reader` on `scorpio` and `fuseki`;
 `Tenant-Admin` for `realm_user` (if the user exists); each client (with its secret from
 its Secret) and its service account's role mappings. An existing client keeps its
-settings and secret. Adding a role mapping the user holds already changes nothing, so the
-Job may run on every upgrade.
+settings and secret, but its service account is given the roles it lacks, so that a run
+that stopped after creating a client completes it on the retry. Adding a role mapping
+the user holds already changes nothing, so the Job may run on every upgrade. The Job
+uses `kcadm.sh` from the platform's own Keycloak image, which has no `jq`; the
+`curl` image of the KMS deployer's Job would need JSON parsing in shell for this many
+lookups.
 
 Alternatives: one Job per item (more hooks and more waiting); changing the realm import
 to be applied on every upgrade (the operator cannot, and it would overwrite hand-made
