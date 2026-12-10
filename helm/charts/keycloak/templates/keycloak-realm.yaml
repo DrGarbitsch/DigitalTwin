@@ -5,6 +5,8 @@
 {{- $realmusersecret := (lookup "v1" "Secret" .Release.Namespace "credential-iff-realm-user-iff") -}}
 {{- $fusekisecret := (lookup "v1" "Secret" .Release.Namespace "keycloak-client-secret-fuseki") -}}
 {{- $kmsdeployersecret := (lookup "v1" "Secret" .Release.Namespace "keycloak-client-secret-kms-deployer") -}}
+{{- $xanasecret := (lookup "v1" "Secret" .Release.Namespace "keycloak-client-secret-xana") -}}
+{{- $xanauseradminsecret := (lookup "v1" "Secret" .Release.Namespace "keycloak-client-secret-xana-user-admin") -}}
 apiVersion: k8s.keycloak.org/v2alpha1
 kind: KeycloakRealmImport
 metadata:
@@ -641,6 +643,37 @@ spec:
         {{ else }}
         secret: {{ .Values.keycloak.kmsDeployer.clientSecret }}
         {{ end }}
+      # XANA-AI-PDT's clients (openspec keycloak-xana-user-management): service
+      # accounts only. xana has no factory-admin scope: it reads, as Factory-Reader.
+      - id: 7d2e4b18-3f6a-4c9e-8b1d-2a5f6e7c8d90
+        clientId: {{ .Values.keycloak.xana.client }}
+        publicClient: false
+        serviceAccountsEnabled: true
+        standardFlowEnabled: false
+        implicitFlowEnabled: false
+        directAccessGrantsEnabled: false
+        defaultClientScopes:
+          - roles
+          - type
+        {{ if $xanasecret }}
+        secret: {{ $xanasecret.data.CLIENT_SECRET | b64dec }}
+        {{ else }}
+        secret: {{ .Values.keycloak.xana.clientSecret }}
+        {{ end }}
+      - id: 9a1c3e5f-7b2d-4e6f-a8c0-1b3d5f7a9c2e
+        clientId: {{ .Values.keycloak.xanaUserAdmin.client }}
+        publicClient: false
+        serviceAccountsEnabled: true
+        standardFlowEnabled: false
+        implicitFlowEnabled: false
+        directAccessGrantsEnabled: false
+        defaultClientScopes:
+          - roles
+        {{ if $xanauseradminsecret }}
+        secret: {{ $xanauseradminsecret.data.CLIENT_SECRET | b64dec }}
+        {{ else }}
+        secret: {{ .Values.keycloak.xanaUserAdmin.clientSecret }}
+        {{ end }}
       - id: 56707dab-c91b-4c6e-99b8-718b29d7506d
         clientId: {{ .Values.keycloak.oisp.mqttBroker.client }}
         publicClient: false
@@ -726,6 +759,10 @@ spec:
         {{ end }}
     roles:
       realm:
+        - name: kms-admin
+          description: "May deploy and undeploy KMS packages (XANA: KMS deployer)"
+        - name: Tenant-Admin
+          description: "Manages the realm's users in XANA; gives no data rights by itself"
       
       client:
         {{ .Values.keycloak.scorpio.client }}: 
@@ -778,6 +815,7 @@ spec:
             {{ end }}
         realmRoles:
           - offline_access
+          - Tenant-Admin
         clientRoles:
           account:
             - "manage-account"
@@ -787,6 +825,30 @@ spec:
             - Factory-Admin
           {{ .Values.keycloak.fuseki.client }}:
             - Factory-Admin
+      - id: 2c4e6a8b-0d1f-4a3c-9e5b-7d9f1b3d5a7c
+        username: service-account-{{ .Values.keycloak.xana.client }}
+        enabled: true
+        serviceAccountClientId: {{ .Values.keycloak.xana.client }}
+        credentials: []
+        realmRoles:
+          - offline_access
+        clientRoles:
+          {{ .Values.keycloak.scorpio.client }}:
+            - Factory-Reader
+      - id: 4e6a8c0d-2f1b-4c5e-8a7d-9b1f3d5c7e9a
+        username: service-account-{{ .Values.keycloak.xanaUserAdmin.client }}
+        enabled: true
+        serviceAccountClientId: {{ .Values.keycloak.xanaUserAdmin.client }}
+        credentials: []
+        realmRoles:
+          - offline_access
+        clientRoles:
+          realm-management:
+            - view-users
+            - query-users
+            - manage-users
+            - view-clients
+            - view-realm
       - id: fd4e5f6a-7b8c-9def-0123-456789abcdef
         username: service-account-fuseki
         enabled: true

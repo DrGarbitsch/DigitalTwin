@@ -85,6 +85,59 @@ If no proxy environment variables are set, none of the above proxy configuration
 4. Get token through http://keycloak.local/auth
 5. Use ngsi-ld api via `ngsild.local`
 
+## Roles and how to get them
+
+The chart creates these roles in realm `iff` by default, on a new platform through the
+realm import and on an upgraded one through the post-upgrade Job
+`keycloak-xana-identity`, which only adds what is missing (OpenSpec capability
+`contracts/platform-identity`):
+
+| Role | Where | Allows |
+|---|---|---|
+| `Factory-Admin` | client roles on `scorpio` and on `fuseki` | read and change the factory's data |
+| `Factory-Reader` | client roles on `scorpio` and on `fuseki` | read the factory's data |
+| `kms-admin` | realm role | deploy and undeploy KMS packages (XANA shows it as *KMS deployer*) |
+| `Tenant-Admin` | realm role | manage the realm's users in XANA; gives no data rights by itself |
+
+`Factory-Writer` exists on `scorpio` too, but neither the broker nor XANA checks it.
+
+**The first superuser** is `realm_user` (password: step 3 above). It holds
+`Tenant-Admin`, and `Factory-Admin` on `scorpio` and `fuseki`.
+
+**Giving roles in XANA.** Signed in to XANA as a `Tenant-Admin`, open *Users*: create a
+user (XANA shows a temporary password once; the user sets an own password at the first
+sign-in) and give it *Factory-Admin*, *Factory-Reader* or *KMS deployer*. XANA gives
+the factory roles on both `scorpio` and `fuseki`. It never gives `Tenant-Admin`: only an
+administrator does, by hand.
+
+**Giving roles by hand** in Keycloak's admin console (step 1), realm `iff`:
+
+1. *Users* → *Add user*, then *Credentials* → *Set password* (with *Temporary* on, the
+   user changes it at the first sign-in).
+2. *Role mapping* → *Assign role* → *Filter by clients*: `scorpio` `Factory-Reader`
+   and `fuseki` `Factory-Reader` (or both `Factory-Admin`).
+3. For KMS deploy or user management: *Assign role* → *Filter by realm roles*:
+   `kms-admin` or `Tenant-Admin`.
+4. Check: a token of the user for client `scorpio` (step 4 above) carries the roles,
+   and the user reads an entity via `ngsild.local`.
+
+**XANA's clients.** The chart creates two confidential clients for XANA-AI-PDT, with
+service accounts only. XANA's chart reads their Secrets in namespace `iff`:
+
+| Client | Secret (keys `CLIENT_ID`, `CLIENT_SECRET`) | Rights |
+|---|---|---|
+| `xana` | `keycloak-client-secret-xana` | `scorpio` `Factory-Reader`: automatic diagnostic runs and live updates |
+| `xana-user-admin` | `keycloak-client-secret-xana-user-admin` | `realm-management` `view-users`, `query-users`, `manage-users`, `view-clients`, `view-realm`: user management |
+
+Keycloak refuses to let `xana-user-admin` give `realm-management` roles, so it can't make
+anyone an administrator of the realm; XANA refuses every role but `Factory-Admin`,
+`Factory-Reader` and `kms-admin`.
+
+**Rotating a client secret:** in Keycloak, *Clients* → the client → *Credentials* →
+*Regenerate*; write the new secret to the client's Secret, for example
+`kubectl -n iff patch secret keycloak-client-secret-xana -p '{"stringData":{"CLIENT_SECRET":"<new secret>"}}'`,
+then redeploy XANA so that it reads the new one.
+
 
 # Other Installation Options (Hosted K8s cluster)
 

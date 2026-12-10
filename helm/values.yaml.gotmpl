@@ -401,6 +401,17 @@ keycloak:
     clientSecret: {{ .StateValues.kmsDeployerClientSecret }}
     realm: iff
     client: kms-deployer
+  # XANA-AI-PDT's clients (openspec keycloak-xana-user-management,
+  # contracts/platform-identity): xana reads the factory's data for automatic
+  # runs (scorpio Factory-Reader); xana-user-admin manages the realm's users.
+  xana:
+    clientSecret: {{ .StateValues.xanaClientSecret }}
+    realm: iff
+    client: xana
+  xanaUserAdmin:
+    clientSecret: {{ .StateValues.xanaUserAdminClientSecret }}
+    realm: iff
+    client: xana-user-admin
   realmTestUser:
     username: "realm_user"
     password: {{ .StateValues.keycloakRealmTestUser }}

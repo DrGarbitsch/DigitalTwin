@@ -1,0 +1,239 @@
+#!/usr/bin/env bats
+#
+# Copyright (c) 2026 IndustryFusion Foundation
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+#
+# The platform's identity for XANA's user management on a running platform
+# (openspec keycloak-xana-user-management, contracts/platform-identity): the
+# roles, realm_user as the first superuser, and what the clients xana and
+# xana-user-admin may and may not do in Keycloak and in the broker.
+
+NAMESPACE=iff
+REALM=iff
+KEYCLOAK_URL=http://keycloak.local/auth
+NGSILD_URL=http://ngsild.local/ngsi-ld/v1
+USER_SECRET=secret/credential-iff-realm-user-iff
+ENTITY_ID=urn:xana-identity-test:entity-1
+TEST_USER_PREFIX=xana-identity-test-
+TEST_PASSWORD=Xana-identity-test-1
+
+# ---------------------------------------------------------------------------
+# Helpers
+# ---------------------------------------------------------------------------
+
+secret_value() {  # secret_value <secret> <key>
+    kubectl -n "${NAMESPACE}" get "secret/$1" -o jsonpath="{.data.$2}" | base64 -d
+}
+
+admin_token() {
+    curl -sf -X POST "${KEYCLOAK_URL}/realms/master/protocol/openid-connect/token" \
+        --data-urlencode grant_type=password --data-urlencode client_id=admin-cli \
+        --data-urlencode "username=$(secret_value keycloak-initial-admin username)" \
+        --data-urlencode "password=$(secret_value keycloak-initial-admin password)" \
+        | jq -r .access_token
+}
+
+password_token() {  # password_token <username> <password>: a token of the broker's client
+    curl -sf -X POST "${KEYCLOAK_URL}/realms/${REALM}/protocol/openid-connect/token" \
+        --data-urlencode grant_type=password --data-urlencode client_id=scorpio \
+        --data-urlencode "username=$1" --data-urlencode "password=$2" \
+        | jq -r .access_token
+}
+
+realm_user_token() {
+    password_token realm_user "$(kubectl -n "${NAMESPACE}" get "${USER_SECRET}" -o jsonpath='{.data.password}' | base64 -d)"
+}
+
+client_token() {  # client_token <client>: the client-credentials token of a XANA client, from its Secret
+    curl -sf -X POST "${KEYCLOAK_URL}/realms/${REALM}/protocol/openid-connect/token" \
+        --data-urlencode grant_type=client_credentials \
+        --data-urlencode "client_id=$(secret_value "keycloak-client-secret-$1" CLIENT_ID)" \
+        --data-urlencode "client_secret=$(secret_value "keycloak-client-secret-$1" CLIENT_SECRET)" \
+        | jq -r .access_token
+}
+
+claims() {  # claims <token>: the token's payload as JSON
+    local payload
+    payload=$(cut -d. -f2 <<<"$1" | tr '_-' '/+')
+    while [ $(( ${#payload} % 4 )) -ne 0 ]; do payload="${payload}="; done
+    base64 -d <<<"${payload}" 2>/dev/null
+}
+
+admin_api() {  # admin_api <token> <method> <path> [body]: prints the HTTP status
+    local args=(-s -o "${BATS_TEST_TMPDIR}/answer" -w '%{http_code}' -X "$2" -H "Authorization: Bearer $1")
+    [ $# -lt 4 ] || args+=(-H "Content-Type: application/json" -d "$4")
+    curl "${args[@]}" "${KEYCLOAK_URL}/admin/realms/${REALM}$3"
+}
+
+answer() {
+    cat "${BATS_TEST_TMPDIR}/answer"
+}
+
+client_uuid() {  # client_uuid <admin token> <clientId>
+    admin_api "$1" GET "/clients?clientId=$2" > /dev/null
+    answer | jq -r '.[0].id'
+}
+
+entity_status() {  # entity_status <token>: HTTP status of reading the test entity
+    curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $1" "${NGSILD_URL}/entities/${ENTITY_ID}"
+}
+
+create_user() {  # create_user <admin-like token> <username>: prints the new user's id
+    admin_api "$1" POST /users "{\"username\":\"$2\",\"enabled\":true,\"credentials\":[{\"type\":\"password\",\"value\":\"${TEST_PASSWORD}\",\"temporary\":false}]}" > /dev/null
+    admin_api "$1" GET "/users?username=$2&exact=true" > /dev/null
+    answer | jq -r '.[0].id'
+}
+
+client_role() {  # client_role <token> <client uuid> <role>: the role's representation
+    admin_api "$1" GET "/clients/$2/roles/$3" > /dev/null
+    answer
+}
+
+# ---------------------------------------------------------------------------
+# Setup: one entity to read; teardown removes it and every test user.
+# ---------------------------------------------------------------------------
+
+setup_file() {
+    local token
+    token=$(realm_user_token)
+    curl -s -o /dev/null -X DELETE -H "Authorization: Bearer ${token}" "${NGSILD_URL}/entities/${ENTITY_ID}"
+    curl -sf -o /dev/null -X POST -H "Authorization: Bearer ${token}" -H "Content-Type: application/ld+json" \
+        "${NGSILD_URL}/entities/" -d "{
+            \"@context\": \"https://uri.etsi.org/ngsi-ld/v1/ngsi-ld-core-context.jsonld\",
+            \"id\": \"${ENTITY_ID}\",
+            \"type\": \"https://industry-fusion.com/types/v0.9/XanaIdentityTest\",
+            \"https://industry-fusion.com/types/v0.9/value\": {\"type\": \"Property\", \"value\": 1}}"
+}
+
+teardown_file() {
+    local token id
+    token=$(admin_token)
+    for id in $(curl -sf -H "Authorization: Bearer ${token}" \
+            "${KEYCLOAK_URL}/admin/realms/${REALM}/users?search=${TEST_USER_PREFIX}&max=100" | jq -r '.[].id'); do
+        curl -s -o /dev/null -X DELETE -H "Authorization: Bearer ${token}" "${KEYCLOAK_URL}/admin/realms/${REALM}/users/${id}"
+    done
+    curl -s -o /dev/null -X DELETE -H "Authorization: Bearer $(realm_user_token)" "${NGSILD_URL}/entities/${ENTITY_ID}"
+}
+
+# ---------------------------------------------------------------------------
+# Roles
+# ---------------------------------------------------------------------------
+
+@test "the realm has the realm roles kms-admin and Tenant-Admin" {
+    token=$(admin_token)
+    for role in kms-admin Tenant-Admin; do
+        [ "$(admin_api "${token}" GET "/roles/${role}")" = 200 ]
+    done
+}
+
+@test "scorpio and fuseki have Factory-Admin and Factory-Reader" {
+    token=$(admin_token)
+    for c in scorpio fuseki; do
+        uuid=$(client_uuid "${token}" "${c}")
+        for role in Factory-Admin Factory-Reader; do
+            [ "$(admin_api "${token}" GET "/clients/${uuid}/roles/${role}")" = 200 ]
+        done
+    done
+}
+
+@test "realm_user's token carries Tenant-Admin next to its Factory-Admin" {
+    c=$(claims "$(realm_user_token)")
+    jq -e '.realm_access.roles | index("Tenant-Admin")' <<<"${c}" > /dev/null
+    jq -e '.resource_access.scorpio.roles | index("Factory-Admin")' <<<"${c}" > /dev/null
+}
+
+@test "a user who holds only Tenant-Admin reads no data" {
+    token=$(admin_token)
+    id=$(create_user "${token}" "${TEST_USER_PREFIX}tenant-only")
+    admin_api "${token}" GET /roles/Tenant-Admin > /dev/null
+    [ "$(admin_api "${token}" POST "/users/${id}/role-mappings/realm" "[$(answer)]")" = 204 ]
+    user_token=$(password_token "${TEST_USER_PREFIX}tenant-only" "${TEST_PASSWORD}")
+    jq -e '.realm_access.roles | index("Tenant-Admin")' <<<"$(claims "${user_token}")" > /dev/null
+    status=$(entity_status "${user_token}")
+    [ "${status}" = 401 ] || [ "${status}" = 403 ]
+}
+
+# ---------------------------------------------------------------------------
+# The xana client
+# ---------------------------------------------------------------------------
+
+@test "both XANA Secrets give working client credentials" {
+    for c in xana xana-user-admin; do
+        token=$(client_token "${c}")
+        [ "$(jq -r .azp <<<"$(claims "${token}")")" = "${c}" ]
+    done
+}
+
+@test "the xana client reads an entity" {
+    [ "$(entity_status "$(client_token xana)")" = 200 ]
+}
+
+@test "the xana client cannot change data" {
+    status=$(curl -s -o /dev/null -w '%{http_code}' -X PATCH -H "Authorization: Bearer $(client_token xana)" \
+        -H "Content-Type: application/ld+json" "${NGSILD_URL}/entities/${ENTITY_ID}/attrs" -d '{
+            "@context": "https://uri.etsi.org/ngsi-ld/v1/ngsi-ld-core-context.jsonld",
+            "https://industry-fusion.com/types/v0.9/value": {"type": "Property", "value": 2}}')
+    [ "${status}" = 401 ] || [ "${status}" = 403 ]
+}
+
+@test "the xana client cannot sign in users" {
+    password=$(kubectl -n "${NAMESPACE}" get "${USER_SECRET}" -o jsonpath='{.data.password}' | base64 -d)
+    run curl -s -X POST "${KEYCLOAK_URL}/realms/${REALM}/protocol/openid-connect/token" \
+        --data-urlencode grant_type=password --data-urlencode client_id=xana \
+        --data-urlencode "client_secret=$(secret_value keycloak-client-secret-xana CLIENT_SECRET)" \
+        --data-urlencode username=realm_user --data-urlencode "password=${password}"
+    [ "$(jq -r '.access_token // "none"' <<<"${output}")" = none ]
+    [ "$(jq -r .error <<<"${output}")" = unauthorized_client ]
+}
+
+# ---------------------------------------------------------------------------
+# The xana-user-admin client
+# ---------------------------------------------------------------------------
+
+@test "the user-admin client creates a user with a factory role that reads data" {
+    token=$(client_token xana-user-admin)
+    id=$(create_user "${token}" "${TEST_USER_PREFIX}reader")
+    [ -n "${id}" ] && [ "${id}" != null ]
+    scorpio=$(client_uuid "${token}" scorpio)
+    role=$(client_role "${token}" "${scorpio}" Factory-Reader)
+    [ "$(admin_api "${token}" POST "/users/${id}/role-mappings/clients/${scorpio}" "[${role}]")" = 204 ]
+    user_token=$(password_token "${TEST_USER_PREFIX}reader" "${TEST_PASSWORD}")
+    jq -e '.resource_access.scorpio.roles | index("Factory-Reader")' <<<"$(claims "${user_token}")" > /dev/null
+    [ "$(entity_status "${user_token}")" = 200 ]
+}
+
+@test "the user-admin client cannot grant admin roles" {
+    admin=$(admin_token)
+    id=$(create_user "${admin}" "${TEST_USER_PREFIX}escalation")
+    rm=$(client_uuid "${admin}" realm-management)
+    token=$(client_token xana-user-admin)
+    for name in realm-admin manage-users; do
+        role=$(client_role "${admin}" "${rm}" "${name}")
+        status=$(admin_api "${token}" POST "/users/${id}/role-mappings/clients/${rm}" "[${role}]")
+        [ "${status}" = 403 ]
+    done
+    admin_api "${admin}" GET "/users/${id}/role-mappings/clients/${rm}" > /dev/null
+    [ "$(answer | jq length)" = 0 ]
+}
+
+@test "the user-admin client cannot change the realm" {
+    token=$(client_token xana-user-admin)
+    [ "$(admin_api "${token}" POST /clients '{"clientId":"xana-identity-test-client"}')" = 403 ]
+    [ "$(admin_api "${token}" POST /roles '{"name":"xana-identity-test-role"}')" = 403 ]
+}
+
+@test "the user-admin client reads no data" {
+    status=$(entity_status "$(client_token xana-user-admin)")
+    [ "${status}" = 401 ] || [ "${status}" = 403 ]
+}
