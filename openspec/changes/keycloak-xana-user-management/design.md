@@ -43,7 +43,7 @@ change: the first uses `xana` for automatic diagnostic runs, the second uses
 **Non-Goals:**
 
 - Several tenants per realm; e-mail invitations; fine-grained admin permissions.
-- Repairing the `factory-admin` scope's empty mapper on old platforms.
+- Changing the `factory-admin` client scope or its mapper.
 - Removing `realm_user`'s `manage-users` (it stays; the installer's user is trusted).
 
 ## Decisions
@@ -82,8 +82,8 @@ Alternative: a new name `KMS-deployer`, which breaks every hand-made assignment.
 ### 4. Two clients for XANA, not one
 
 `xana` reads data for automatic runs (`scorpio` `Factory-Reader`, given to the service
-account directly, so the client does not depend on the `factory-admin` scope's mapper
-that is empty on older platforms). `xana-user-admin` manages users with
+account directly, and without the `factory-admin` client scope, whose mapper would give
+it `Factory-Admin`). `xana-user-admin` manages users with
 `view-users`, `query-users`, `manage-users`, `view-clients` (to find the role ids of
 `scorpio` and `fuseki`) and `view-realm` (realm roles). The two duties get two secrets,
 as `gh-1328-kms-deployer` argued against reusing the `ngsild-updates` secret: a leaked
@@ -107,7 +107,9 @@ and `Tenant-Admin` in `realm_user`'s realm roles.
 
 Existing realms get one post-upgrade hook Job, `keycloak-xana-identity`, written like
 `keycloak-kms-deployer-client`: wait for Keycloak, take a master-realm admin token,
-then for each item check and add only what is missing: the realm roles `kms-admin` and
+then for each item read the live realm through the admin API (never the rendered
+`KeycloakRealmImport`, which can differ from a realm it did not create) and add only
+what is missing: the realm roles `kms-admin` and
 `Tenant-Admin`; `Factory-Admin` and `Factory-Reader` on `scorpio` and `fuseki`;
 `Tenant-Admin` for `realm_user` (if the user exists); each client (with its secret from
 its Secret) and its service account's role mappings. An existing client keeps its

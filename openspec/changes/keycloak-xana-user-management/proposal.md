@@ -59,10 +59,9 @@ hand or is missing.
 - E-mail invitations: the platform has no SMTP; XANA gives temporary passwords.
 - `Factory-Writer`: kept as it is, not assigned by XANA, since neither the broker nor
   XANA checks it.
-- The `factory-admin` client scope's role mapper, which is empty on platforms
-  installed before `ngsildUpdates.serviceRole` was set and so gives the `kms-deployer`
-  client no role there. The new `xana` client does not depend on that scope. Repairing
-  it on existing platforms is a separate fix.
+- The `factory-admin` client scope and its role mapper (`scorpio.Factory-Admin`), which
+  `ngsild-updates` and `kms-deployer` use, are left as they are. The new `xana` client
+  does not use that scope, since it must not get `Factory-Admin`.
 - Fine-grained admin permissions in Keycloak: XANA enforces which roles may be given.
 
 ## Impact
