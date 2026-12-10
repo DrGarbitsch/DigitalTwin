@@ -96,6 +96,7 @@ realm import and on an upgraded one through the post-upgrade Job
 |---|---|---|
 | `Factory-Admin` | client roles on `scorpio` and on `fuseki` | read and change the factory's data |
 | `Factory-Reader` | client roles on `scorpio` and on `fuseki` | read the factory's data |
+| `Subscriber` | client role on `scorpio` | create, update and delete the broker's subscriptions; changes no entity. `Factory-Reader` alone may not subscribe |
 | `kms-admin` | realm role | deploy and undeploy KMS packages (XANA shows it as *KMS deployer*) |
 | `Tenant-Admin` | realm role | manage the realm's users in XANA; gives no data rights by itself |
 
@@ -126,7 +127,7 @@ service accounts only. XANA's chart reads their Secrets in namespace `iff`:
 
 | Client | Secret (keys `CLIENT_ID`, `CLIENT_SECRET`) | Rights |
 |---|---|---|
-| `xana` | `keycloak-client-secret-xana` | `scorpio` `Factory-Reader`: automatic diagnostic runs and live updates |
+| `xana` | `keycloak-client-secret-xana` | `scorpio` `Factory-Reader` and `Subscriber`: automatic diagnostic runs, and the subscriptions of live updates and machine events |
 | `xana-user-admin` | `keycloak-client-secret-xana-user-admin` | `realm-management` `view-users`, `query-users`, `manage-users`, `view-clients`, `view-realm`: user management |
 
 Keycloak refuses to let `xana-user-admin` give an admin role it does not hold, such as

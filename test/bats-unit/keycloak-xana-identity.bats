@@ -76,6 +76,13 @@ job() {
     done
 }
 
+@test "scorpio has the client role Subscriber, with a description" {
+    role=$(realm '.roles.client.scorpio[] | select(.name == "Subscriber")')
+    [ -n "${role}" ]
+    [ "$(jq -r '.clientRole | tostring' <<<"${role}")" = true ]
+    [ -n "$(jq -r '.description // empty' <<<"${role}")" ]
+}
+
 @test "realm_user is Tenant-Admin and keeps its roles" {
     u=$(user realm_user)
     jq -e '.realmRoles | index("Tenant-Admin")' <<<"${u}" > /dev/null
@@ -103,11 +110,11 @@ job() {
     [ "${status}" -ne 0 ]
 }
 
-@test "xana's service account holds exactly scorpio's Factory-Reader" {
+@test "xana's service account holds exactly scorpio's Factory-Reader and Subscriber" {
     u=$(user service-account-xana)
     [ "$(jq -r .serviceAccountClientId <<<"${u}")" = xana ]
     [ "$(jq -c '.clientRoles | del(.account) | to_entries | map(select(.value | length > 0)) | from_entries' <<<"${u}")" \
-        = '{"scorpio":["Factory-Reader"]}' ]
+        = '{"scorpio":["Factory-Reader","Subscriber"]}' ]
     [ "$(jq -c '(.realmRoles // []) - ["offline_access", "uma_authorization"]' <<<"${u}")" = '[]' ]
 }
 
@@ -153,6 +160,15 @@ job() {
 @test "the Job's only credentials are the initial admin and the two client Secrets" {
     refs=$(jq -c '[.spec.template.spec.containers[].env[]?.valueFrom.secretKeyRef.name] | unique' <<<"$(job)")
     [ "${refs}" = '["keycloak-client-secret-xana","keycloak-client-secret-xana-user-admin","keycloak-initial-admin"]' ]
+}
+
+@test "the Job creates Subscriber on scorpio and gives it to xana, also when xana exists" {
+    [ -n "$(job)" ]
+    script=$(jq -r '.spec.template.spec.containers[0].args | join("\n")' <<<"$(job)")
+    grep -qE 'client_role "\$\{SCORPIO\}" Subscriber "[^"]+"' <<<"${script}"
+    # the mapping follows service_client, which returns 0 for a client that exists
+    grep -A3 'if service_client "${XANA_ID}"' <<<"${script}" \
+        | grep -qE -- '--cclientid "\$\{SCORPIO\}" --rolename Factory-Reader --rolename Subscriber'
 }
 
 @test "the Job's script neither traces nor prints a secret" {

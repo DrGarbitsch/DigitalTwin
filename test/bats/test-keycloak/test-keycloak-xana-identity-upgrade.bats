@@ -50,6 +50,15 @@ client_uuid() {
     api GET "/clients?clientId=$1" | jq -r '.[0].id // empty'
 }
 
+delete_subscriber_role() {  # removes scorpio's Subscriber, and so every mapping of it, if it exists
+    local scorpio
+    scorpio=$(client_uuid scorpio)
+    if curl -sf -o /dev/null -H "Authorization: Bearer ${TOKEN}" \
+            "${KEYCLOAK_URL}/admin/realms/${REALM}/clients/${scorpio}/roles/Subscriber"; then
+        api DELETE "/clients/${scorpio}/roles/Subscriber"
+    fi
+}
+
 realm_user_id() {
     api GET "/users?username=realm_user&exact=true" | jq -r '.[0].id'
 }
@@ -70,10 +79,11 @@ state() {  # what the Job is responsible for, comparable between runs
     jq -n \
         --argjson roles "$(api GET /roles | jq -c '[.[] | select(.name == "kms-admin" or .name == "Tenant-Admin") | {name, id, description}] | sort_by(.name)')" \
         --argjson realmUser "$(api GET "/users/$(realm_user_id)/role-mappings/realm" | jq -c '[.[].name] | sort')" \
+        --argjson subscriber "$(api GET "/clients/$(client_uuid scorpio)/roles/Subscriber" | jq -c '{name, description}')" \
         --argjson clients "$(jq -n --arg a "${xana}" --arg b "${uadmin}" '[$a, $b]')" \
         --argjson xanaRoles "$(api GET "/users/$(api GET "/clients/${xana}/service-account-user" | jq -r .id)/role-mappings" | jq -c '.clientMappings | map_values([.mappings[].name] | sort)')" \
         --argjson adminRoles "$(api GET "/users/$(api GET "/clients/${uadmin}/service-account-user" | jq -r .id)/role-mappings" | jq -c '.clientMappings | map_values([.mappings[].name] | sort)')" \
-        '{$roles, $realmUser, $clients, $xanaRoles, $adminRoles}'
+        '{$roles, $realmUser, $subscriber, $clients, $xanaRoles, $adminRoles}'
 }
 
 setup_file() {
@@ -88,6 +98,7 @@ setup_file() {
     api DELETE "/users/$(realm_user_id)/role-mappings/realm" "[${tenant}]"
     api DELETE /roles-by-id/"$(jq -r .id <<<"${tenant}")"
     api DELETE /roles-by-id/"$(api GET /roles/kms-admin | jq -r .id)"
+    delete_subscriber_role
 
     run_hook_job
     TOKEN=$(admin_token)
@@ -100,6 +111,11 @@ setup_file() {
     run_hook_job
     TOKEN=$(admin_token)
     state > "${BATS_FILE_TMPDIR}/second"
+    # a platform installed with the earlier xana: the client exists, scorpio has no Subscriber
+    delete_subscriber_role
+    run_hook_job
+    TOKEN=$(admin_token)
+    state > "${BATS_FILE_TMPDIR}/third"
 }
 
 teardown_file() {
@@ -128,9 +144,14 @@ setup() {
     done
 }
 
+@test "the Job adds scorpio's role Subscriber, with its description" {
+    [ "$(jq -r .subscriber.name "${BATS_FILE_TMPDIR}/first")" = Subscriber ]
+    [ -n "$(jq -r '.subscriber.description // empty' "${BATS_FILE_TMPDIR}/first")" ]
+}
+
 @test "the service accounts get exactly their roles" {
     [ "$(jq -c '.xanaRoles | with_entries(select(.key != "account"))' "${BATS_FILE_TMPDIR}/first")" \
-        = '{"scorpio":["Factory-Reader"]}' ]
+        = '{"scorpio":["Factory-Reader","Subscriber"]}' ]
     [ "$(jq -c '.adminRoles | with_entries(select(.key != "account"))' "${BATS_FILE_TMPDIR}/first")" \
         = '{"realm-management":["manage-users","query-users","view-clients","view-realm","view-users"]}' ]
 }
@@ -146,4 +167,9 @@ setup() {
             api GET "/clients/${uuid}/roles/${role}" > /dev/null
         done
     done
+}
+
+@test "an existing xana without Subscriber gets it, and nothing else changes" {
+    [ "$(jq -c '.xanaRoles.scorpio' "${BATS_FILE_TMPDIR}/third")" = '["Factory-Reader","Subscriber"]' ]
+    [ "$(jq -S . "${BATS_FILE_TMPDIR}/third")" = "$(jq -S . "${BATS_FILE_TMPDIR}/expected")" ]
 }

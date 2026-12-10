@@ -644,7 +644,8 @@ spec:
         secret: {{ .Values.keycloak.kmsDeployer.clientSecret }}
         {{ end }}
       # XANA-AI-PDT's clients (openspec keycloak-xana-user-management): service
-      # accounts only. xana has no factory-admin scope: it reads, as Factory-Reader.
+      # accounts only. xana has no factory-admin scope: it reads as Factory-Reader and
+      # subscribes as Subscriber, and changes no entity.
       - id: 7d2e4b18-3f6a-4c9e-8b1d-2a5f6e7c8d90
         clientId: {{ .Values.keycloak.xana.client }}
         publicClient: false
@@ -775,6 +776,10 @@ spec:
           - id: 72162ebf-2816-43a1-8df0-2d2e9380a7d6
             name: "Factory-Reader"
             clientRole: true
+          - id: 3b9d7f21-6c4e-4a8b-9e2f-5d1a7c3e8b46
+            name: "Subscriber"
+            description: "May create, update and delete the broker's subscriptions; changes no entity"
+            clientRole: true
         {{ .Values.keycloak.oisp.fusionBackend.client }}:
           - id: 4294f9fb-010a-4e15-bad5-acbf9d928692
             name: FLEET_MANAGER
@@ -835,6 +840,7 @@ spec:
         clientRoles:
           {{ .Values.keycloak.scorpio.client }}:
             - Factory-Reader
+            - Subscriber
       - id: 4e6a8c0d-2f1b-4c5e-8a7d-9b1f3d5c7e9a
         username: service-account-{{ .Values.keycloak.xanaUserAdmin.client }}
         enabled: true

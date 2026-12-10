@@ -64,12 +64,15 @@ spec:
           client_id() {  # client_id <clientId>: the client's id, empty when it does not exist
             kc get clients -r "${REALM}" -q "clientId=$1" --fields id --format csv --noquotes
           }
-          client_role() {  # client_role <clientId> <role>
+          client_role() {  # client_role <clientId> <role> [description]
             id=$(client_id "$1")
             if [ -z "${id}" ]; then
               echo "client $1: missing, its role $2 skipped"
             elif kc get "clients/${id}/roles/$2" -r "${REALM}" > /dev/null 2>&1; then
               echo "role $2 on $1: present"
+            elif [ -n "${3:-}" ]; then
+              kc create "clients/${id}/roles" -r "${REALM}" -s "name=$2" -s "description=$3"
+              echo "role $2 on $1: added"
             else
               kc create "clients/${id}/roles" -r "${REALM}" -s "name=$2"
               echo "role $2 on $1: added"
@@ -99,6 +102,7 @@ spec:
             client_role "${c}" Factory-Admin
             client_role "${c}" Factory-Reader
           done
+          client_role "${SCORPIO}" Subscriber "May create, update and delete the broker's subscriptions; changes no entity"
 
           if [ -n "$(kc get users -r "${REALM}" -q "username=${REALM_USER}" -q exact=true --fields id --format csv --noquotes)" ]; then
             kc add-roles -r "${REALM}" --uusername "${REALM_USER}" --rolename Tenant-Admin
@@ -108,9 +112,10 @@ spec:
           fi
 
           if service_client "${XANA_ID}" "${XANA_SECRET}" '["roles","type"]'; then
+            # also for a xana that exists with Factory-Reader only: it needs Subscriber to subscribe
             kc add-roles -r "${REALM}" --uusername "service-account-${XANA_ID}" \
-              --cclientid "${SCORPIO}" --rolename Factory-Reader
-            echo "client ${XANA_ID}: service account holds Factory-Reader on ${SCORPIO}"
+              --cclientid "${SCORPIO}" --rolename Factory-Reader --rolename Subscriber
+            echo "client ${XANA_ID}: service account holds Factory-Reader and Subscriber on ${SCORPIO}"
           fi
           if service_client "${USER_ADMIN_ID}" "${USER_ADMIN_SECRET}" '["roles"]'; then
             kc add-roles -r "${REALM}" --uusername "service-account-${USER_ADMIN_ID}" \

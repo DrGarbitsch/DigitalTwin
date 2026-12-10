@@ -25,6 +25,8 @@ KEYCLOAK_URL=http://keycloak.local/auth
 NGSILD_URL=http://ngsild.local/ngsi-ld/v1
 USER_SECRET=secret/credential-iff-realm-user-iff
 ENTITY_ID=urn:xana-identity-test:entity-1
+# a type without entities, so a test subscription never notifies its endpoint
+SUBSCRIPTION_TYPE=https://industry-fusion.com/types/v0.9/XanaIdentitySubscriptionTest
 TEST_USER_PREFIX=xana-identity-test-
 TEST_PASSWORD=Xana-identity-test-1
 
@@ -89,6 +91,20 @@ entity_status() {  # entity_status <token>: HTTP status of reading the test enti
     curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $1" "${NGSILD_URL}/entities/${ENTITY_ID}"
 }
 
+subscription_status() {  # subscription_status <token> <subscription id>: HTTP status of creating it
+    curl -s -o /dev/null -w '%{http_code}' -X POST -H "Authorization: Bearer $1" \
+        -H "Content-Type: application/ld+json" "${NGSILD_URL}/subscriptions" -d "{
+            \"@context\": \"https://uri.etsi.org/ngsi-ld/v1/ngsi-ld-core-context.jsonld\",
+            \"id\": \"$2\",
+            \"type\": \"Subscription\",
+            \"entities\": [{\"type\": \"${SUBSCRIPTION_TYPE}\"}],
+            \"notification\": {\"endpoint\": {\"uri\": \"http://localhost:9/xana-identity-test\", \"accept\": \"application/json\"}}}"
+}
+
+delete_subscription() {  # delete_subscription <token> <subscription id>: HTTP status of deleting it
+    curl -s -o /dev/null -w '%{http_code}' -X DELETE -H "Authorization: Bearer $1" "${NGSILD_URL}/subscriptions/$2"
+}
+
 create_user() {  # create_user <admin-like token> <username>: prints the new user's id
     # the realm's user profile requires e-mail, first and last name, or sign-in is refused
     admin_api "$1" POST /users "{\"username\":\"$2\",\"enabled\":true,\"email\":\"$2@example.com\",\"firstName\":\"Test\",\"lastName\":\"$2\",\"credentials\":[{\"type\":\"password\",\"value\":\"${TEST_PASSWORD}\",\"temporary\":false}]}" > /dev/null
@@ -124,7 +140,11 @@ teardown_file() {
             "${KEYCLOAK_URL}/admin/realms/${REALM}/users?search=${TEST_USER_PREFIX}&max=100" | jq -r '.[].id'); do
         curl -s -o /dev/null -X DELETE -H "Authorization: Bearer ${token}" "${KEYCLOAK_URL}/admin/realms/${REALM}/users/${id}"
     done
-    curl -s -o /dev/null -X DELETE -H "Authorization: Bearer $(realm_user_token)" "${NGSILD_URL}/entities/${ENTITY_ID}"
+    token=$(realm_user_token)
+    curl -s -o /dev/null -X DELETE -H "Authorization: Bearer ${token}" "${NGSILD_URL}/entities/${ENTITY_ID}"
+    for id in urn:xana-identity-test:subscription-xana urn:xana-identity-test:subscription-reader; do
+        curl -s -o /dev/null -X DELETE -H "Authorization: Bearer ${token}" "${NGSILD_URL}/subscriptions/${id}"
+    done
 }
 
 # ---------------------------------------------------------------------------
@@ -146,6 +166,22 @@ teardown_file() {
             [ "$(admin_api "${token}" GET "/clients/${uuid}/roles/${role}")" = 200 ]
         done
     done
+}
+
+@test "scorpio has the client role Subscriber" {
+    token=$(admin_token)
+    uuid=$(client_uuid "${token}" scorpio)
+    [ "$(admin_api "${token}" GET "/clients/${uuid}/roles/Subscriber")" = 200 ]
+}
+
+@test "a user who holds only Factory-Reader may not subscribe" {
+    token=$(admin_token)
+    id=$(create_user "${token}" "${TEST_USER_PREFIX}reader-only")
+    scorpio=$(client_uuid "${token}" scorpio)
+    role=$(client_role "${token}" "${scorpio}" Factory-Reader)
+    [ "$(admin_api "${token}" POST "/users/${id}/role-mappings/clients/${scorpio}" "[${role}]")" = 204 ]
+    user_token=$(password_token "${TEST_USER_PREFIX}reader-only" "${TEST_PASSWORD}")
+    [ "$(subscription_status "${user_token}" urn:xana-identity-test:subscription-reader)" = 403 ]
 }
 
 @test "realm_user's token carries Tenant-Admin next to its Factory-Admin" {
@@ -176,6 +212,13 @@ teardown_file() {
     done
 }
 
+@test "the xana token carries Factory-Reader and Subscriber, not Factory-Admin" {
+    roles=$(jq -c '.resource_access.scorpio.roles' <<<"$(claims "$(client_token xana)")")
+    jq -e 'index("Factory-Reader") and index("Subscriber")' <<<"${roles}" > /dev/null
+    run jq -e 'index("Factory-Admin")' <<<"${roles}"
+    [ "${status}" -ne 0 ]
+}
+
 @test "the xana client reads an entity" {
     [ "$(entity_status "$(client_token xana)")" = 200 ]
 }
@@ -185,7 +228,13 @@ teardown_file() {
         -H "Content-Type: application/ld+json" "${NGSILD_URL}/entities/${ENTITY_ID}/attrs" -d '{
             "@context": "https://uri.etsi.org/ngsi-ld/v1/ngsi-ld-core-context.jsonld",
             "https://industry-fusion.com/types/v0.9/value": {"type": "Property", "value": 2}}')
-    [ "${status}" = 401 ] || [ "${status}" = 403 ]
+    [ "${status}" = 403 ]
+}
+
+@test "the xana client creates and deletes a subscription" {
+    token=$(client_token xana)
+    [ "$(subscription_status "${token}" urn:xana-identity-test:subscription-xana)" = 201 ]
+    [ "$(delete_subscription "${token}" urn:xana-identity-test:subscription-xana)" = 204 ]
 }
 
 @test "the xana client cannot sign in users" {
