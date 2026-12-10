@@ -1,0 +1,150 @@
+# Design: Platform roles and XANA's Keycloak clients for user management
+
+## Context
+
+The Keycloak chart (`helm/charts/keycloak`) creates the realm `iff` through a
+`KeycloakRealmImport` (`keycloak-realm.yaml`). The import applies only when the realm is
+created; on an installed platform nothing in it is applied again. `gh-1328-kms-deployer`
+met the same limit and added `kms-deployer-client-job.yaml`, a post-upgrade hook Job that
+creates one client through the admin API with the master realm's initial admin and
+leaves an existing client alone. Its Secret (`kms-deployer-secret.yaml`) keeps its
+value across upgrades with `lookup`, and the value comes from `helm/common.gotmpl`
+(`randAlphaNum 32`).
+
+What the realm has today:
+
+- `Factory-Admin`, `Factory-Writer` and `Factory-Reader` are client roles on `scorpio`;
+  `fuseki` has its own `Factory-Admin` and `Factory-Reader`. The import's list of realm
+  roles is empty, so the "realm role `Factory-Admin`" in `gh-1328-kms-deployer`'s
+  design does not exist; the `kms-deployer` client gets its role only through the
+  `factory-admin` client scope's hard-coded role mapper.
+- `kms-admin`, which XANA-AI-PDT checks for KMS deploy and undeploy, is not created
+  anywhere in the chart.
+- `realm_user` holds `scorpio`'s and `fuseki`'s `Factory-Admin` and `realm-management`'s
+  `manage-users`.
+- XANA's chart already looks for a Secret `keycloak-client-secret-xana` (`CLIENT_SECRET`)
+  for `KEYCLOAK_SERVICE_CLIENT_SECRET`, and its README says the platform has no such
+  client.
+
+The XANA-AI-PDT changes `operator-sessions` and `tenant-user-management` rely on this
+change: the first uses `xana` for automatic diagnostic runs, the second uses
+`xana-user-admin` and the roles.
+
+## Goals / Non-Goals
+
+**Goals:**
+
+- Every role an operator is given, or a component checks, exists by default on new and
+  existing realms.
+- Every platform has one superuser from the start.
+- XANA gets two clients, each with the least rights for its task.
+- The upgrade of an existing platform adds and never changes.
+
+**Non-Goals:**
+
+- Several tenants per realm; e-mail invitations; fine-grained admin permissions.
+- Repairing the `factory-admin` scope's empty mapper on old platforms.
+- Removing `realm_user`'s `manage-users` (it stays; the installer's user is trusted).
+
+## Decisions
+
+### 1. One realm is one tenant
+
+The broker's client sets `ifric_factory_id` and `ifric_company_id` as hard-coded claims
+from Helm values, so a realm already is one factory. The superuser manages every human
+user of the realm.
+
+Alternatives: groups or Keycloak Organizations per tenant in one realm. That needs
+per-user factory claims and group-scoped admin checks, a larger change that nothing
+asks for yet.
+
+### 2. `Tenant-Admin` is a realm role held by `realm_user`
+
+The role is about the realm, not about the broker's data, so it is a realm role and not
+a client role on `scorpio`, whose roles the broker reads. It is not composite: a
+superuser who should also work with data is given `Factory-Admin` as well, as
+`realm_user` has today. Only the installer gives it; XANA never does (its allowlist).
+
+Alternatives: a client role on `scorpio` (mixes identity administration into the
+broker's client); a composite including `Factory-Admin` (couples administering users
+with changing data, which an auditor-style superuser should not need).
+
+### 3. `kms-admin` is a realm role
+
+XANA's `KMS_ADMIN_ROLE` defaults to `kms-admin` and is checked among realm and `scorpio`
+client roles. A realm role keeps it apart from the broker's data roles. XANA's GUI
+calls it "KMS deployer"; the Keycloak name stays `kms-admin` so that no XANA setting and
+no role given by hand on an existing platform changes. A later rename would change
+XANA's default and this contract together.
+
+Alternative: a new name `KMS-deployer`, which breaks every hand-made assignment.
+
+### 4. Two clients for XANA, not one
+
+`xana` reads data for automatic runs (`scorpio` `Factory-Reader`, given to the service
+account directly, so the client does not depend on the `factory-admin` scope's mapper
+that is empty on older platforms). `xana-user-admin` manages users with
+`view-users`, `query-users`, `manage-users`, `view-clients` (to find the role ids of
+`scorpio` and `fuseki`) and `view-realm` (realm roles). The two duties get two secrets,
+as `gh-1328-kms-deployer` argued against reusing the `ngsild-updates` secret: a leaked
+read secret must not be able to create users, and Keycloak can tell the callers apart.
+
+Keycloak refuses to map a `realm-management` role the caller does not hold, so
+`xana-user-admin` cannot make anyone an administrator of the realm. It can map any
+other role, including `Tenant-Admin`; XANA's backend refuses that (its allowlist), and
+only XANA's namespace holds the secret.
+
+Alternatives: one `xana` client with both duties (one secret fewer, mixed duties); the
+superuser's own token against the admin API with `Tenant-Admin` as a composite of the
+`realm-management` roles (no standing secret and Keycloak's admin events show the real
+person, but any superuser could then bypass XANA's allowlist in Keycloak's console).
+
+### 5. The import for new realms, one idempotent Job for existing ones
+
+New realms get everything from the realm import: the two realm roles, the clients, their
+service-account users with their roles (as `service-account-fuseki` is declared today),
+and `Tenant-Admin` in `realm_user`'s realm roles.
+
+Existing realms get one post-upgrade hook Job, `keycloak-xana-identity`, written like
+`keycloak-kms-deployer-client`: wait for Keycloak, take a master-realm admin token,
+then for each item check and add only what is missing: the realm roles `kms-admin` and
+`Tenant-Admin`; `Factory-Admin` and `Factory-Reader` on `scorpio` and `fuseki`;
+`Tenant-Admin` for `realm_user` (if the user exists); each client (with its secret from
+its Secret) and its service account's role mappings. An existing client keeps its
+settings and secret. Adding a role mapping the user holds already changes nothing, so the
+Job may run on every upgrade.
+
+Alternatives: one Job per item (more hooks and more waiting); changing the realm import
+to be applied on every upgrade (the operator cannot, and it would overwrite hand-made
+changes); a Keycloak config tool (new dependency).
+
+### 6. Secrets like the KMS deployer's
+
+`keycloak-client-secret-xana` and `keycloak-client-secret-xana-user-admin`, keys
+`CLIENT_ID` and `CLIENT_SECRET`, from `xanaClientSecret` and `xanaUserAdminClientSecret`
+in `helm/common.gotmpl` (`randAlphaNum 32`), kept with `lookup` across upgrades and
+labelled for backup. The client names are values (`keycloak.xana.client`,
+`keycloak.xanaUserAdmin.client`) with the defaults above.
+
+## Architectural implications
+
+- `contracts/platform-identity` becomes the place that names the realm's roles and the
+  clients other components rely on. XANA-AI-PDT reads the role and Secret names from it.
+- The realm gains a standing secret that can manage users. It is as powerful as
+  `realm_user`'s `manage-users`, limited to non-admin roles by Keycloak and to XANA's
+  allowlist by XANA.
+- `gh-1328-kms-deployer`'s design names a realm role `Factory-Admin` that the chart
+  does not create; this change does not alter that, and states it here.
+
+## Risks / Trade-offs
+
+- [The Job runs with the master realm's initial admin] → as the existing KMS deployer
+  Job; the Job reads it from `keycloak-initial-admin` and prints no secret.
+- [A hand-made client named `xana` with other settings] → left as it is (spec); the
+  Job logs that it exists, and XANA's health shows what fails.
+- [`realm_user` was renamed or removed on a platform] → the Job skips the assignment
+  and logs it; the documentation says how to give `Tenant-Admin` by hand.
+- [The secret of `xana-user-admin` leaks] → an attacker can create users with any
+  non-admin role. Only XANA's namespace gets a copy. Rotating it means regenerating the
+  client's secret in Keycloak, writing it to the Secret and redeploying XANA, as
+  documented in `helm/README.md`.
