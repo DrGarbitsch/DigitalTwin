@@ -8,7 +8,10 @@ Users of a platform are created by hand in Keycloak today, and XANA-AI-PDT is to
 tenant superuser create users and give them roles in its GUI. For that the platform's
 realm must carry every role XANA assigns or checks, and XANA needs two Keycloak clients
 the platform does not have: one to read live data for its automatic diagnostic runs, and
-one to manage the realm's users. The role `kms-admin`, which XANA's KMS deploy already
+one to manage the realm's users. Once XANA creates users, the realm also has to notice
+and slow down password guessing and record who signed in and who changed what: today it
+records no events, has no brute-force protection, and keeps a sign-in session for 10
+years. The role `kms-admin`, which XANA's KMS deploy already
 checks, is not created by the chart at all, so on every platform it has been added by
 hand or is missing.
 
@@ -41,7 +44,20 @@ hand or is missing.
 - On a platform whose realm exists, a post-upgrade Job adds what is missing (roles,
   `realm_user`'s `Tenant-Admin`, the two clients, their service-account roles and
   `xana`'s audience mapper for `mqtt-broker`) through
-  the admin API, and changes or removes nothing that exists.
+  the admin API, and changes or removes nothing that exists, except the realm's
+  security settings, which it sets to the configured values.
+- The realm's security settings, each a Helm value under `keycloak.realmSecurity`, on
+  a new realm (realm import) and on an existing one (the same post-upgrade Job, which
+  sets them to the configured values):
+  - events: sign-ins, sign-outs, failed sign-ins, failed token exchanges and refreshes,
+    failed client authentications and changes of password, e-mail, profile and second
+    factor are recorded and kept 30 days; administration events are recorded without
+    their request bodies, which could hold passwords;
+  - sessions: an interactive sign-in session ends after 8 hours without use and after
+    24 hours at most (it was 10 years); remember-me stays off; offline sessions keep 30
+    days without use;
+  - brute-force protection: after 10 failed sign-ins a user is locked for 60 seconds,
+    longer with further failures, up to 15 minutes; never permanently.
 - `helm/README.md` documents the roles, what each allows, how the first superuser
   exists, and how to give the roles: in XANA's user management, or by hand in Keycloak.
 
@@ -54,6 +70,10 @@ hand or is missing.
   platform provides to XANA, with their rights and Secrets, on new and on existing
   realms.
 
+- `helm/keycloak-realm-security`: the security settings of the realm `iff` (events,
+  session limits, brute-force protection), their defaults as Helm values, on new and
+  on existing realms.
+
 ### Modified Capabilities
 
 - `contracts/context-broker`: the platform now relies on the broker's role
@@ -63,6 +83,8 @@ hand or is missing.
 
 ## Out of Scope
 
+- The master realm's settings, a password policy, second factors, and sending
+  Keycloak's events to a system outside Keycloak.
 - XANA's side: per-operator sessions, the user management API and page, and the audit
   record. They are the XANA-AI-PDT changes `operator-sessions` and
   `tenant-user-management`.
@@ -85,6 +107,24 @@ hand or is missing.
   (`verify-token-audience`), refuses it with "Token decoding error": the token's `aud`
   is `["scorpio","account"]`, while an operator's token of the `scorpio` client carries
   `mqtt-broker` through the client's audience mapper.
+- Sessions: users who sign in through Keycloak's login page (the account and admin
+  consoles, Alerta's sign-in, XANA's operators if XANA uses that login) must sign in
+  again after 8 hours without use and after 24 hours. Alerta keeps its own token after
+  the sign-in, so a signed-in Alerta user is asked again only at the next sign-in.
+  Not affected: devices, whose refresh tokens are offline tokens (the client `device`
+  has the default scope `offline_access`; NgsildAgent refreshes and never repeats the
+  password), refresh tokens of other clients with `offline_access` among their default
+  scopes (`scorpio`, `alerta-ui`), and service accounts (client credentials:
+  `ngsild-updates`, `kms-deployer`, `xana`, `xana-user-admin`, `fuseki`), which get no
+  refresh token. No platform component uses a password grant with a refresh.
+- Brute force: anyone who knows a username can lock that user for up to 15 minutes with
+  wrong passwords. Accounts that sign in with a password: the users devices are
+  onboarded with (one password grant per onboarding, by a person), `realm_user` (used by
+  the end-to-end tests and tools with the password from its Secret) and operators. An
+  administrator unlocks a user in the admin console or through the admin API, as
+  `helm/README.md` documents.
+- Upgrade: the Job sets the events, session and brute-force settings of an existing
+  realm to the configured values, also when they were changed by hand.
 - Components: `helm/charts/keycloak` (realm import, Secrets, a post-upgrade Job),
   `helm/common.gotmpl` and `helm/values.yaml.gotmpl` (two client secrets and the client
   names), `helm/README.md`, the chart's unit tests (`test/bats-unit`), the Keycloak
@@ -100,3 +140,4 @@ hand or is missing.
   does not hold, because Keycloak refuses that; it could grant its own five, which XANA
   refuses.
 - No change for running clients: existing clients, roles and users are left as they are.
+  The realm's security settings change as described above.
