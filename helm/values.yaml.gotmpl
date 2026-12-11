@@ -412,6 +412,33 @@ keycloak:
     clientSecret: {{ .StateValues.xanaUserAdminClientSecret }}
     realm: iff
     client: xana-user-admin
+  # Security settings of the realm (openspec keycloak-xana-user-management,
+  # helm/keycloak-realm-security): set by the realm import on a new realm and by
+  # the post-upgrade Job keycloak-xana-identity on an existing one, so a value
+  # changed here reaches the realm on the next upgrade. Override any of them in
+  # the state values (keycloak.realmSecurity.…).
+  realmSecurity:
+    events:
+      enabled: {{ .StateValues | get "keycloak.realmSecurity.events.enabled" true }}
+      expirationSeconds: {{ .StateValues | get "keycloak.realmSecurity.events.expirationSeconds" 2592000 }}
+      # Keycloak 25 event types; successful REFRESH_TOKEN, CODE_TO_TOKEN and
+      # CLIENT_LOGIN are left out: devices and services make them every few minutes
+      types: {{ .StateValues | get "keycloak.realmSecurity.events.types" (list "LOGIN" "LOGIN_ERROR" "LOGOUT" "LOGOUT_ERROR" "CODE_TO_TOKEN_ERROR" "REFRESH_TOKEN_ERROR" "CLIENT_LOGIN_ERROR" "UPDATE_PASSWORD" "UPDATE_PASSWORD_ERROR" "RESET_PASSWORD" "RESET_PASSWORD_ERROR" "SEND_RESET_PASSWORD" "UPDATE_EMAIL" "UPDATE_PROFILE" "UPDATE_TOTP" "REMOVE_TOTP" "EXECUTE_ACTIONS" "IMPERSONATE" "DELETE_ACCOUNT") | toJson }}
+      adminEnabled: {{ .StateValues | get "keycloak.realmSecurity.events.adminEnabled" true }}
+      # details would store the request body, e.g. a password set through the admin API
+      adminDetailsEnabled: {{ .StateValues | get "keycloak.realmSecurity.events.adminDetailsEnabled" false }}
+    sessions:
+      ssoSessionIdleTimeout: {{ .StateValues | get "keycloak.realmSecurity.sessions.ssoSessionIdleTimeout" 28800 }}
+      ssoSessionMaxLifespan: {{ .StateValues | get "keycloak.realmSecurity.sessions.ssoSessionMaxLifespan" 86400 }}
+    bruteForce:
+      enabled: {{ .StateValues | get "keycloak.realmSecurity.bruteForce.enabled" true }}
+      permanentLockout: {{ .StateValues | get "keycloak.realmSecurity.bruteForce.permanentLockout" false }}
+      failureFactor: {{ .StateValues | get "keycloak.realmSecurity.bruteForce.failureFactor" 10 }}
+      waitIncrementSeconds: {{ .StateValues | get "keycloak.realmSecurity.bruteForce.waitIncrementSeconds" 60 }}
+      maxFailureWaitSeconds: {{ .StateValues | get "keycloak.realmSecurity.bruteForce.maxFailureWaitSeconds" 900 }}
+      maxDeltaTimeSeconds: {{ .StateValues | get "keycloak.realmSecurity.bruteForce.maxDeltaTimeSeconds" 43200 }}
+      quickLoginCheckMilliSeconds: {{ .StateValues | get "keycloak.realmSecurity.bruteForce.quickLoginCheckMilliSeconds" 1000 }}
+      minimumQuickLoginWaitSeconds: {{ .StateValues | get "keycloak.realmSecurity.bruteForce.minimumQuickLoginWaitSeconds" 60 }}
   realmTestUser:
     username: "realm_user"
     password: {{ .StateValues.keycloakRealmTestUser }}

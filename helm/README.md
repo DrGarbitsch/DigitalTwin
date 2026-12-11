@@ -140,6 +140,69 @@ Secret as private as an administrator's password. XANA refuses every role but
 `kubectl -n iff patch secret keycloak-client-secret-xana -p '{"stringData":{"CLIENT_SECRET":"<new secret>"}}'`,
 then redeploy XANA so that it reads the new one.
 
+## Realm security settings
+
+The chart sets these security settings of realm `iff` (OpenSpec capability
+`helm/keycloak-realm-security`). Each is a value under `keycloak.realmSecurity` in
+`values.yaml.gotmpl`, and an installation overrides any of them in its state values,
+for example `keycloak.realmSecurity.sessions.ssoSessionIdleTimeout: 3600`:
+
+| Value | Default | Keycloak setting |
+|---|---|---|
+| `events.enabled` | `true` | record user events (*Realm settings* → *Events*) |
+| `events.expirationSeconds` | `2592000` (30 days) | how long user events are kept |
+| `events.types` | `LOGIN`, `LOGIN_ERROR`, `LOGOUT`, `LOGOUT_ERROR`, `CODE_TO_TOKEN_ERROR`, `REFRESH_TOKEN_ERROR`, `CLIENT_LOGIN_ERROR`, `UPDATE_PASSWORD`, `UPDATE_PASSWORD_ERROR`, `RESET_PASSWORD`, `RESET_PASSWORD_ERROR`, `SEND_RESET_PASSWORD`, `UPDATE_EMAIL`, `UPDATE_PROFILE`, `UPDATE_TOTP`, `REMOVE_TOTP`, `EXECUTE_ACTIONS`, `IMPERSONATE`, `DELETE_ACCOUNT` | the user events recorded; successful refreshes and client sign-ins are left out, since devices and services make them every few minutes |
+| `events.adminEnabled` | `true` | record administration events |
+| `events.adminDetailsEnabled` | `false` | store the request body of administration events; it would hold a password set through the admin API |
+| `sessions.ssoSessionIdleTimeout` | `28800` (8 hours) | an interactive sign-in session ends after this time without use |
+| `sessions.ssoSessionMaxLifespan` | `86400` (24 hours) | and after this time at most |
+| `bruteForce.enabled` | `true` | brute-force detection |
+| `bruteForce.permanentLockout` | `false` | lockouts are always temporary |
+| `bruteForce.failureFactor` | `10` | failed sign-ins before a user is locked |
+| `bruteForce.waitIncrementSeconds` | `60` | the first lockout, growing with further failures |
+| `bruteForce.maxFailureWaitSeconds` | `900` (15 minutes) | the longest lockout |
+| `bruteForce.maxDeltaTimeSeconds` | `43200` (12 hours) | after this time the failures are forgotten |
+| `bruteForce.quickLoginCheckMilliSeconds` | `1000` | two failures closer than this … |
+| `bruteForce.minimumQuickLoginWaitSeconds` | `60` | … lock the user for this long |
+
+Remember-me stays off, and offline sessions keep 30 days without use
+(`offlineSessionIdleTimeout`). Events are in Keycloak's admin console under *Events*,
+or `GET /auth/admin/realms/iff/events` and `…/admin-events`.
+
+**Upgrading a platform.** The realm import applies only to a new realm. On an existing
+one the post-upgrade Job `keycloak-xana-identity` sets these settings to the configured
+values on every upgrade, also where they were changed by hand in the admin console:
+change the values instead. The realm's other settings and its event listeners stay as
+they are. Platforms installed before this change had sessions of 10 years, no events and
+no brute-force protection, so after the upgrade:
+
+* Users who sign in at Keycloak's login page must sign in again after 8 hours without use
+  and after 24 hours: Keycloak's account and admin consoles, Alerta's sign-in, and
+  XANA's operators if XANA signs them in there. Alerta keeps its own token after the
+  sign-in, so a signed-in Alerta user is asked again only at the next sign-in.
+* Not affected: devices, whose refresh tokens are offline tokens (the client `device` has
+  the default scope `offline_access`; NgsildAgent uses the password only once, at
+  onboarding, and refreshes from then on); refresh tokens of the other clients with
+  `offline_access` among their default scopes (`scorpio`, `alerta-ui`); and service
+  accounts (`ngsild-updates`, `kms-deployer`, `xana`, `xana-user-admin`, `fuseki`),
+  which use client credentials and get no refresh token. No platform component uses a
+  password grant with a refresh.
+
+**Locked users.** After 10 wrong passwords within 12 hours a user is locked for 60 seconds,
+longer with further failures, up to 15 minutes; even the right password is refused
+meanwhile. Anyone who knows a username can cause this, so the lockout is never
+permanent. Accounts that sign in with a password and can be locked: the users devices
+are onboarded with (`NgsildAgent/util/get-onboarding-token.sh`; a script that repeats it
+with a wrong password locks the user, the running agent does not), `realm_user` (used by
+the end-to-end tests and tools with the password from its Secret), and every operator.
+Service accounts sign in with client secrets and are not locked. To end a lockout at
+once:
+
+* in the admin console, realm `iff`: *Users* → the user → switch off *Temporarily locked*;
+* through the admin API with an admin token (step 1):
+  `DELETE /auth/admin/realms/iff/attack-detection/brute-force/users/<user id>` for one
+  user, `DELETE /auth/admin/realms/iff/attack-detection/brute-force/users` for all.
+
 
 # Other Installation Options (Hosted K8s cluster)
 

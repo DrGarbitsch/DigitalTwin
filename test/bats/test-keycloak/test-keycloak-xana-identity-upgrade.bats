@@ -21,6 +21,10 @@
 # nothing, and that what exists is left as it is. Then it removes, one at a time,
 # what a platform installed with an earlier xana lacks (scorpio's Subscriber,
 # xana's mqtt-broker audience mapper) and checks that the Job adds it back.
+# The realm's security settings (helm/keycloak-realm-security) are put back to
+# those of earlier charts (10-year sessions, no events, no brute-force
+# protection) before the first run; the Job sets them to the configured values,
+# which on the test platform are the ones the realm import created it with.
 
 NAMESPACE=iff
 REALM=iff
@@ -68,6 +72,27 @@ delete_xana_audience() {  # removes xana's mqtt-broker-audience mapper, if it ha
     [ -z "${mapper}" ] || api DELETE "/clients/${xana}/protocol-mappers/models/${mapper}"
 }
 
+security() {  # the realm's security settings and event listeners, comparable between runs
+    jq -n -c \
+        --argjson realm "$(api GET "" | jq -c '{ssoSessionIdleTimeout, ssoSessionMaxLifespan, rememberMe,
+            bruteForceProtected, permanentLockout, failureFactor, waitIncrementSeconds, maxFailureWaitSeconds,
+            maxDeltaTimeSeconds, quickLoginCheckMilliSeconds, minimumQuickLoginWaitSeconds}')" \
+        --argjson events "$(api GET /events/config | jq -c '{eventsEnabled, eventsExpiration,
+            enabledEventTypes: (.enabledEventTypes | sort), eventsListeners: (.eventsListeners | sort),
+            adminEventsEnabled, adminEventsDetailsEnabled}')" \
+        '$realm + $events'
+}
+
+set_old_security() {  # the settings of earlier charts: 10-year sessions, no events, no brute force
+    api PUT "" '{"ssoSessionIdleTimeout":315360000,"ssoSessionMaxLifespan":315360000,"bruteForceProtected":false,"failureFactor":30}'
+    api PUT /events/config '{"eventsEnabled":false,"adminEventsEnabled":false,"enabledEventTypes":[]}'
+}
+
+restore_security() {  # restore_security <file from security>: puts the settings back
+    api PUT "" "$(jq -c 'del(.eventsEnabled, .eventsExpiration, .enabledEventTypes, .eventsListeners, .adminEventsEnabled, .adminEventsDetailsEnabled)' "$1")"
+    api PUT /events/config "$(jq -c '{eventsEnabled, eventsExpiration, enabledEventTypes, eventsListeners, adminEventsEnabled, adminEventsDetailsEnabled}' "$1")"
+}
+
 realm_user_id() {
     api GET "/users?username=realm_user&exact=true" | jq -r '.[0].id'
 }
@@ -95,7 +120,8 @@ state() {  # what the Job is responsible for, comparable between runs
         --argjson xanaMappers "$(api GET "/clients/${xana}/protocol-mappers/models" | jq -c 'map(del(.id)) | sort_by(.name)')" \
         --argjson xanaRoles "$(api GET "/users/$(api GET "/clients/${xana}/service-account-user" | jq -r .id)/role-mappings" | jq -c '.clientMappings | map_values([.mappings[].name] | sort)')" \
         --argjson adminRoles "$(api GET "/users/$(api GET "/clients/${uadmin}/service-account-user" | jq -r .id)/role-mappings" | jq -c '.clientMappings | map_values([.mappings[].name] | sort)')" \
-        '{$roles, $realmUser, $subscriber, $clients, $xanaClient, $xanaSecret, $xanaMappers, $xanaRoles, $adminRoles}'
+        --argjson security "$(security)" \
+        '{$roles, $realmUser, $subscriber, $clients, $xanaClient, $xanaSecret, $xanaMappers, $xanaRoles, $adminRoles, $security}'
 }
 
 setup_file() {
@@ -111,6 +137,10 @@ setup_file() {
     api DELETE /roles-by-id/"$(jq -r .id <<<"${tenant}")"
     api DELETE /roles-by-id/"$(api GET /roles/kms-admin | jq -r .id)"
     delete_subscriber_role
+    # the security settings as the realm import created them, then those of earlier charts
+    security > "${BATS_FILE_TMPDIR}/security-configured"
+    set_old_security
+    security > "${BATS_FILE_TMPDIR}/security-old"
 
     run_hook_job
     TOKEN=$(admin_token)
@@ -138,6 +168,11 @@ setup_file() {
 
 teardown_file() {
     kubectl -n "${NAMESPACE}" delete job "${TEST_JOB}" --ignore-not-found
+    # a failed run must not leave the realm with the old security settings
+    if [ -s "${BATS_FILE_TMPDIR}/security-configured" ]; then
+        TOKEN=$(admin_token)
+        restore_security "${BATS_FILE_TMPDIR}/security-configured"
+    fi
 }
 
 setup() {
@@ -213,4 +248,16 @@ setup() {
     while [ $(( ${#payload} % 4 )) -ne 0 ]; do payload="${payload}="; done
     base64 -d <<<"${payload}" 2>/dev/null \
         | jq -e '.aud | if type == "array" then . else [.] end | index("mqtt-broker")' > /dev/null
+}
+
+@test "the Job sets the configured security settings on a realm with those of earlier charts" {
+    # the old settings were in place before the run
+    jq -e '.ssoSessionIdleTimeout == 315360000 and .bruteForceProtected == false and .eventsEnabled == false' \
+        "${BATS_FILE_TMPDIR}/security-old" > /dev/null
+    [ "$(jq -S .security "${BATS_FILE_TMPDIR}/first")" = "$(jq -S . "${BATS_FILE_TMPDIR}/security-configured")" ]
+}
+
+@test "the Job keeps the realm's event listeners" {
+    [ "$(jq -c .security.eventsListeners "${BATS_FILE_TMPDIR}/first")" \
+        = "$(jq -c .eventsListeners "${BATS_FILE_TMPDIR}/security-old")" ]
 }

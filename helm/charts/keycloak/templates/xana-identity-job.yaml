@@ -54,6 +54,33 @@ spec:
           done
           kc get "realms/${REALM}" --fields realm > /dev/null
 
+          # The realm's security settings (helm/keycloak-realm-security) are the one
+          # thing this Job sets rather than adds: they take the configured values on
+          # every run, also over a value set by hand. kcadm update merges them into the
+          # live representation, so the realm's other settings and its event listeners
+          # stay as they are, and a second run changes nothing.
+          {{- $security := .Values.keycloak.realmSecurity }}
+          kc update "realms/${REALM}" \
+            -s ssoSessionIdleTimeout={{ $security.sessions.ssoSessionIdleTimeout | int64 }} \
+            -s ssoSessionMaxLifespan={{ $security.sessions.ssoSessionMaxLifespan | int64 }} \
+            -s rememberMe=false \
+            -s bruteForceProtected={{ $security.bruteForce.enabled }} \
+            -s permanentLockout={{ $security.bruteForce.permanentLockout }} \
+            -s failureFactor={{ $security.bruteForce.failureFactor | int64 }} \
+            -s waitIncrementSeconds={{ $security.bruteForce.waitIncrementSeconds | int64 }} \
+            -s maxFailureWaitSeconds={{ $security.bruteForce.maxFailureWaitSeconds | int64 }} \
+            -s maxDeltaTimeSeconds={{ $security.bruteForce.maxDeltaTimeSeconds | int64 }} \
+            -s quickLoginCheckMilliSeconds={{ $security.bruteForce.quickLoginCheckMilliSeconds | int64 }} \
+            -s minimumQuickLoginWaitSeconds={{ $security.bruteForce.minimumQuickLoginWaitSeconds | int64 }}
+          echo "realm ${REALM}: sessions and brute-force protection set to the configured values"
+          kc update events/config -r "${REALM}" \
+            -s eventsEnabled={{ $security.events.enabled }} \
+            -s eventsExpiration={{ $security.events.expirationSeconds | int64 }} \
+            -s 'enabledEventTypes={{ $security.events.types | toJson }}' \
+            -s adminEventsEnabled={{ $security.events.adminEnabled }} \
+            -s adminEventsDetailsEnabled={{ $security.events.adminDetailsEnabled }}
+          echo "realm ${REALM}: events set to the configured values"
+
           realm_role() {  # realm_role <name> <description>
             if kc get "roles/$1" -r "${REALM}" > /dev/null 2>&1; then
               echo "realm role $1: present"

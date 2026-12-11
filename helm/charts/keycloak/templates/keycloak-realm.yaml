@@ -23,8 +23,12 @@ spec:
     refreshTokenMaxReuse: 0
     accessTokenLifespan: 300
     accessTokenLifespanForImplicitFlow: 900
-    ssoSessionIdleTimeout: 315360000
-    ssoSessionMaxLifespan: 315360000
+    # keycloak.realmSecurity (openspec helm/keycloak-realm-security); the Job
+    # keycloak-xana-identity sets the same values on an existing realm
+    {{- $security := .Values.keycloak.realmSecurity }}
+    ssoSessionIdleTimeout: {{ $security.sessions.ssoSessionIdleTimeout | int64 }}
+    ssoSessionMaxLifespan: {{ $security.sessions.ssoSessionMaxLifespan | int64 }}
+    rememberMe: false
     ssoSessionIdleTimeoutRememberMe: 0
     ssoSessionMaxLifespanRememberMe: 0
     offlineSessionIdleTimeout: 2592000
@@ -44,6 +48,19 @@ spec:
     accountTheme: fusion
     eventsListeners:
       - jboss-logging
+    eventsEnabled: {{ $security.events.enabled }}
+    eventsExpiration: {{ $security.events.expirationSeconds | int64 }}
+    enabledEventTypes: {{ $security.events.types | toJson }}
+    adminEventsEnabled: {{ $security.events.adminEnabled }}
+    adminEventsDetailsEnabled: {{ $security.events.adminDetailsEnabled }}
+    bruteForceProtected: {{ $security.bruteForce.enabled }}
+    permanentLockout: {{ $security.bruteForce.permanentLockout }}
+    failureFactor: {{ $security.bruteForce.failureFactor | int64 }}
+    waitIncrementSeconds: {{ $security.bruteForce.waitIncrementSeconds | int64 }}
+    maxFailureWaitSeconds: {{ $security.bruteForce.maxFailureWaitSeconds | int64 }}
+    maxDeltaTimeSeconds: {{ $security.bruteForce.maxDeltaTimeSeconds | int64 }}
+    quickLoginCheckMilliSeconds: {{ $security.bruteForce.quickLoginCheckMilliSeconds | int64 }}
+    minimumQuickLoginWaitSeconds: {{ $security.bruteForce.minimumQuickLoginWaitSeconds | int64 }}
     displayName: "Basic Realm for Alerta and Scorpio"
     clientScopes:
       - id: b697f384-0390-4f5e-80b8-2a6bc3f07c96
