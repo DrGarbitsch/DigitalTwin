@@ -286,15 +286,24 @@ setup() {
 @test "an operator's refresh token is not an offline token, also when offline_access is asked for" {
     answer=$(operator_tokens factory-reader "$(user_password factory-reader)")
     [ "$(jq -r .typ <<<"$(claims "$(jq -r .refresh_token <<<"${answer}")")")" = Refresh ]
-    # Keycloak either refuses the scope or ignores it; it never issues an offline token
+    # Keycloak either refuses the scope at the authorization request (Keycloak 25 does: a redirect
+    # back with error=invalid_scope, before any login form) or ignores it; it never issues an
+    # offline token
     rm -f "${JAR}"
-    location=$(sign_in factory-reader "$(user_password factory-reader)" "openid offline_access")
-    code=$(code_of "${location}")
-    if [ -n "${code}" ]; then
+    first=$(get "$(auth_url "openid offline_access")")
+    if [ "${first%% *}" = 302 ]; then
+        location=${first#* }
+        [[ "${location}" == "${REDIRECT_URI}"*"error=invalid_scope"* ]]
+        [ -z "$(code_of "${location}")" ]
+    else
+        [ "${first%% *}" = 200 ]
+        answer=$(post_form "$(form_action kc-form-login)" --data-urlencode username=factory-reader \
+            --data-urlencode "password=$(user_password factory-reader)")
+        [ "${answer%% *}" = 302 ]
+        code=$(code_of "${answer#* }")
+        [ -n "${code}" ]
         answer=$(exchange "${code}" "${CODE_VERIFIER}")
         [ "$(jq -r .typ <<<"$(claims "$(jq -r .refresh_token <<<"${answer}")")")" = Refresh ]
-    else
-        [[ "${location}" == *"error="* ]]
     fi
 }
 
