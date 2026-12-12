@@ -541,6 +541,11 @@ Alternatives: creating it only (a client weakened by hand stays weak); a separat
 
 ## Risks / Trade-offs
 
+- [The `production` and `oep` environments don't render on `main`] → a gap older than this
+  change (#1398: no `fuseki` section in `production.yaml`, no `namespace` in `oep.yaml`); this
+  change's values have defaults or are set in `default.yaml` only, and its chart tests render the
+  default environment. An installation from `production.yaml` needs #1398 first, then sets the
+  redirect URIs of `xana-operator`.
 - [Users are signed out after 8 hours idle or 24 hours] → operators sign in again at
   Keycloak's login page; devices and service accounts are not affected (decision 11).
   The proposal and the upgrade notes in `helm/README.md` name it.
