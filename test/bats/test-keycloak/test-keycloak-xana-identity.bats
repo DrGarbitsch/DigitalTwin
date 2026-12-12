@@ -16,8 +16,9 @@
 #
 # The platform's identity for XANA's user management on a running platform
 # (openspec keycloak-xana-user-management, contracts/platform-identity): the
-# roles, realm_user as the first superuser, and what the clients xana and
-# xana-user-admin may and may not do in Keycloak and in the broker.
+# roles, realm_user without Tenant-Admin, and what the clients xana and
+# xana-user-admin may and may not do in Keycloak and in the broker. The default
+# users, the tenant admin and xana-operator: test-keycloak-xana-operator.bats.
 
 NAMESPACE=iff
 REALM=iff
@@ -184,10 +185,12 @@ teardown_file() {
     [ "$(subscription_status "${user_token}" urn:xana-identity-test:subscription-reader)" = 403 ]
 }
 
-@test "realm_user's token carries Tenant-Admin next to its Factory-Admin" {
+@test "realm_user's token carries its Factory-Admin, and not Tenant-Admin on a new realm" {
     c=$(claims "$(realm_user_token)")
-    jq -e '.realm_access.roles | index("Tenant-Admin")' <<<"${c}" > /dev/null
     jq -e '.resource_access.scorpio.roles | index("Factory-Admin")' <<<"${c}" > /dev/null
+    # tenant-admin is the first superuser (test-keycloak-xana-operator.bats)
+    run jq -e '.realm_access.roles | index("Tenant-Admin")' <<<"${c}"
+    [ "${status}" -ne 0 ]
 }
 
 @test "a user who holds only Tenant-Admin reads no data" {

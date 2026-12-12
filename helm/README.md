@@ -85,6 +85,78 @@ If no proxy environment variables are set, none of the above proxy configuration
 4. Get token through http://keycloak.local/auth
 5. Use ngsi-ld api via `ngsild.local`
 
+## Default users
+
+Besides `realm_user`, the chart creates one user for each operator role and the first
+superuser `tenant-admin` in realm `iff`: on a new platform through the realm import, on
+an upgraded one through the post-upgrade Job `keycloak-xana-identity`, which creates a
+missing user and gives an existing one the roles it lacks, but never changes its
+password or removes a role (OpenSpec capability `contracts/platform-identity`). Each
+password is generated at installation and kept across upgrades in the user's own
+Secret:
+
+| User | Purpose | Roles | Password (Secret, keys `username`, `password`) |
+|---|---|---|---|
+| `realm_user` | the installer's technical user: end-to-end tests, tools, first steps | `Factory-Admin` on `scorpio` and `fuseki`, `realm-management` `manage-users` (and `Tenant-Admin` on platforms installed before `tenant-admin` existed) | `credential-iff-realm-user-iff`, permanent |
+| `factory-admin` | an operator who reads and changes the factory's data | `Factory-Admin` on `scorpio` and `fuseki` | `credential-iff-factory-admin`, permanent |
+| `factory-reader` | an operator who reads the factory's data | `Factory-Reader` on `scorpio` and `fuseki` | `credential-iff-factory-reader`, permanent |
+| `kms-deployer-user` | deploys and undeploys KMS packages in XANA | realm role `kms-admin` | `credential-iff-kms-deployer-user`, permanent |
+| `tenant-admin` | the first superuser: manages the realm's users in XANA | realm role `Tenant-Admin` only, no data rights | `credential-iff-tenant-admin`, **one-time** |
+
+Read a password with
+
+```
+kubectl -n iff get secret/credential-iff-<user> -o jsonpath='{.data.password}' | base64 -d | xargs echo
+```
+
+for example `credential-iff-factory-reader`; for `realm_user` see step 3 above. Each of
+these users has a first and last name and the e-mail address `<user>@example.com`
+(verified), so Keycloak asks for nothing else at the sign-in.
+
+**Turning them off.** Set `keycloak.defaultUsers.enabled: false` (the three operator
+users) or `keycloak.tenantAdmin.enabled: false` (`tenant-admin`) in the state values.
+Then neither the realm import nor the upgrade creates them and their Secrets are not
+rendered; users that exist already stay in the realm until an administrator deletes
+them.
+
+**The first sign-in of `tenant-admin`.** Its password from the Secret is temporary:
+sign in at XANA (which uses Keycloak's login page through the client `xana-operator`)
+or at Keycloak's account console `http://keycloak.local/auth/realms/iff/account`, and
+Keycloak asks for a new password (required action `UPDATE_PASSWORD`). After that the
+Secret's value no longer works, which is intended. A password grant (for example a
+token from `scorpio` with `grant_type=password`) is refused with "Account is not fully
+set up" until the new password is set.
+
+**Resetting `tenant-admin`'s one-time password**, when it expired or is no longer
+known:
+
+* in the admin console (step 1), realm `iff`: *Users* → `tenant-admin` → *Credentials*
+  → *Reset password*, enter a password with *Temporary* on; then *Details* → *Required
+  user actions* → `Update Password`, *Save*;
+* or with `kcadm.sh` in the Keycloak pod, here with the password of the Secret again
+  (any other works the same; the Job never resets it):
+
+  ```
+  ADMIN_USER=$(kubectl -n iff get secret/keycloak-initial-admin -o jsonpath='{.data.username}' | base64 -d)
+  ADMIN_PASSWORD=$(kubectl -n iff get secret/keycloak-initial-admin -o jsonpath='{.data.password}' | base64 -d)
+  ONE_TIME_PASSWORD=$(kubectl -n iff get secret/credential-iff-tenant-admin -o jsonpath='{.data.password}' | base64 -d)
+  kubectl -n iff exec keycloak-0 -- sh -c '
+    kc() { /opt/keycloak/bin/kcadm.sh "$@" --config /tmp/kcadm.config; }
+    kc config credentials --server http://localhost:8080/auth --realm master --user "$1" --password "$2" &&
+    kc set-password -r iff --username tenant-admin --new-password "$3" --temporary &&
+    id=$(kc get users -r iff -q username=tenant-admin -q exact=true --fields id --format csv --noquotes) &&
+    kc update "users/${id}" -r iff -s "requiredActions=[\"UPDATE_PASSWORD\"]"
+    rm -f /tmp/kcadm.config' sh "${ADMIN_USER}" "${ADMIN_PASSWORD}" "${ONE_TIME_PASSWORD}"
+  ```
+
+  If you chose a new password instead, write it to the Secret, so that the next
+  administrator finds it:
+  `kubectl -n iff patch secret credential-iff-tenant-admin -p '{"stringData":{"password":"<new one-time password>"}}'`.
+
+The user then signs in once with it and sets an own password, as at the first sign-in.
+A user locked by too many wrong passwords is unlocked as in
+[Realm security settings](#realm-security-settings) (*Locked users*).
+
 ## Roles and how to get them
 
 The chart creates these roles in realm `iff` by default, on a new platform through the
@@ -102,8 +174,10 @@ realm import and on an upgraded one through the post-upgrade Job
 
 `Factory-Writer` exists on `scorpio` too, but neither the broker nor XANA checks it.
 
-**The first superuser** is `realm_user` (password: step 3 above). It holds
-`Tenant-Admin`, and `Factory-Admin` on `scorpio` and `fuseki`.
+**The first superuser** is `tenant-admin` (see [Default users](#default-users)): it holds
+only `Tenant-Admin`, and its password from `credential-iff-tenant-admin` is a one-time
+password. On a new platform `realm_user` is no superuser; on a platform installed before
+`tenant-admin` existed it keeps `Tenant-Admin` until an administrator removes it.
 
 **Giving roles in XANA.** Signed in to XANA as a `Tenant-Admin`, open *Users*: create a
 user (XANA shows a temporary password once; the user sets an own password at the first
@@ -122,18 +196,40 @@ administrator does, by hand.
 4. Check: a token of the user for client `scorpio` (step 4 above) carries the roles,
    and the user reads an entity via `ngsild.local`.
 
-**XANA's clients.** The chart creates two confidential clients for XANA-AI-PDT, with
-service accounts only. XANA's chart reads their Secrets in namespace `iff`:
+**XANA's clients.** The chart creates three confidential clients for XANA-AI-PDT:
+`xana` and `xana-user-admin` with service accounts only, and `xana-operator` for
+operators' sign-in. XANA's chart reads their Secrets in namespace `iff`:
 
 | Client | Secret (keys `CLIENT_ID`, `CLIENT_SECRET`) | Rights |
 |---|---|---|
 | `xana` | `keycloak-client-secret-xana` | `scorpio` `Factory-Reader` and `Subscriber`: automatic diagnostic runs, and the subscriptions of live updates and machine events. Its tokens also carry the audience `mqtt-broker` (mapper `mqtt-broker-audience`, as on `scorpio`), so the MQTT broker accepts them, with what the MQTT bridge grants every `Factory-Reader`: subscribing to the realm's SparkplugB topics, not publishing there |
 | `xana-user-admin` | `keycloak-client-secret-xana-user-admin` | `realm-management` `view-users`, `query-users`, `manage-users`, `view-clients`, `view-realm`: user management |
+| `xana-operator` (value `keycloak.xanaOperator.client`) | `keycloak-client-secret-xana-operator` | no rights of its own: XANA signs operators in at Keycloak's login page with the authorization code flow and PKCE (`S256`); no password grant, no implicit flow, no service account. An operator's access token carries what an operator's `scorpio` token carries for XANA and the platform: the user's `Factory-Admin`, `Factory-Reader` and `Subscriber` on `scorpio`, `Factory-Admin` and `Factory-Reader` on `fuseki`, the realm roles `Tenant-Admin` and `kms-admin`, the audience `mqtt-broker`, the PostgREST claim `role`, the IFRIC claims, name and e-mail; no other role (`fullScopeAllowed` off) and never an offline token (`offline_access` is no scope of the client), so the realm's session limits end an operator's session |
 
 Keycloak refuses to let `xana-user-admin` give an admin role it does not hold, such as
 `realm-admin`, `manage-realm` or `manage-clients`; it could give its own five, so keep its
 Secret as private as an administrator's password. XANA refuses every role but
 `Factory-Admin`, `Factory-Reader` and `kms-admin`.
+
+**`xana-operator`'s redirect URIs.** Keycloak redirects only to the exact URIs of
+`keycloak.xanaOperator.redirectUris` (XANA's callback) and, after a sign-out, of
+`keycloak.xanaOperator.postLogoutRedirectUris`; no wildcards. The local environment
+(`environment/default.yaml`) sets `http://xana.local/api/auth/callback` and
+`http://xana.local/`. Every other environment has none, so no operator can sign in
+through the client until its environment file sets XANA's URIs, for example:
+
+```yaml
+keycloak:
+  xanaOperator:
+    redirectUris:
+      - https://xana.example.com/api/auth/callback
+    postLogoutRedirectUris:
+      - https://xana.example.com/
+```
+
+The upgrade sets the client's flows, PKCE, redirect URIs, role scope and scopes to these
+values on every run, also over a change in the admin console; it never changes its
+secret.
 
 **Rotating a client secret:** in Keycloak, *Clients* → the client → *Credentials* →
 *Regenerate*; write the new secret to the client's Secret, for example
@@ -195,8 +291,9 @@ permanent. Accounts that sign in with a password and can be locked: the users de
 are onboarded with (`NgsildAgent/util/get-onboarding-token.sh`; a script that repeats it
 with a wrong password locks the user, the running agent does not), `realm_user` (used by
 the end-to-end tests and tools with the password from its Secret), and every operator.
-Service accounts sign in with client secrets and are not locked. To end a lockout at
-once:
+The default users and `tenant-admin` ([Default users](#default-users)) can be locked
+the same way. Service accounts sign in with client secrets and are not locked. To end a
+lockout at once:
 
 * in the admin console, realm `iff`: *Users* → the user → switch off *Temporarily locked*;
 * through the admin API with an admin token (step 1):

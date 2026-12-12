@@ -25,6 +25,14 @@
 # those of earlier charts (10-year sessions, no events, no brute-force
 # protection) before the first run; the Job sets them to the configured values,
 # which on the test platform are the ones the realm import created it with.
+# The default users, tenant-admin and xana-operator are removed before the first
+# run; between the first and the second run an administrator's changes are made
+# by hand (a password, an extra role, a missing role, tenant-admin's own password,
+# realm_user's Tenant-Admin, a weakened xana-operator): the second run keeps the
+# users' changes, adds the missing role and puts xana-operator's settings back.
+# teardown_file restores the users, so that later tests find them as installed.
+# test-keycloak-xana-operator.bats, which runs after this file, signs operators
+# in through the xana-operator this Job recreated and put back.
 
 NAMESPACE=iff
 REALM=iff
@@ -33,6 +41,10 @@ KEYCLOAK_URL=http://keycloak.local/auth
 JOB=keycloak-xana-identity
 TEST_JOB=keycloak-xana-identity-test
 DESCRIPTION="set by hand in the upgrade test"
+DEFAULT_USERS="factory-admin factory-reader kms-deployer-user tenant-admin"
+HAND_PASSWORD=Upgrade-test-hand-1
+OWN_PASSWORD=Upgrade-test-own-2
+REDIRECT_URI=http://xana.local/api/auth/callback
 
 secret_value() {  # secret_value <secret> <key>
     kubectl -n "${NAMESPACE}" get "secret/$1" -o jsonpath="{.data.$2}" | base64 -d
@@ -97,6 +109,78 @@ realm_user_id() {
     api GET "/users?username=realm_user&exact=true" | jq -r '.[0].id'
 }
 
+user_id() {  # user_id <username>: empty when the user does not exist
+    api GET "/users?username=$1&exact=true" | jq -r '.[0].id // empty'
+}
+
+user_roles() {  # user_roles <username>: its direct realm and client roles, sorted, Keycloak's defaults aside
+    api GET "/users/$(user_id "$1")/role-mappings" | jq -c '{
+        realm: ([.realmMappings[]?.name] - ["default-roles-iff", "offline_access", "uma_authorization"] | sort),
+        clients: (.clientMappings // {} | del(.account) | map_values([.mappings[].name] | sort))}'
+}
+
+grant() {  # grant <username> <password>: the answer of a password grant on scorpio
+    curl -s -X POST "${KEYCLOAK_URL}/realms/${REALM}/protocol/openid-connect/token" \
+        --data-urlencode grant_type=password --data-urlencode client_id=scorpio \
+        --data-urlencode "username=$1" --data-urlencode "password=$2"
+}
+
+grant_result() {  # grant_result <username> <password>: "ok", or Keycloak's error description
+    grant "$1" "$2" | jq -r 'if .access_token then "ok" else .error_description end'
+}
+
+set_password() {  # set_password <username> <password> <temporary>
+    api PUT "/users/$(user_id "$1")/reset-password" "{\"type\":\"password\",\"value\":\"$2\",\"temporary\":$3}"
+}
+
+set_required_actions() {  # set_required_actions <username> <JSON list>: the whole user, as the user profile wants it
+    local id
+    id=$(user_id "$1")
+    api PUT "/users/${id}" "$(api GET "/users/${id}" | jq -c --argjson a "$2" '.requiredActions = $a')"
+}
+
+same() {  # same <file> <JSON>: equal, whatever the order of their keys
+    [ "$(jq -S -c . "$1")" = "$(jq -S -c . <<<"$2")" ]
+}
+
+operator_uuid() {
+    client_uuid "$(secret_value keycloak-client-secret-xana-operator CLIENT_ID)"
+}
+
+operator_state() {  # xana-operator's security settings, scopes, role scope and secret
+    local uuid
+    uuid=$(operator_uuid)
+    jq -n \
+        --argjson client "$(api GET "/clients/${uuid}" | jq -c '{publicClient, standardFlowEnabled, implicitFlowEnabled,
+            directAccessGrantsEnabled, serviceAccountsEnabled, fullScopeAllowed, redirectUris,
+            pkce: .attributes["pkce.code.challenge.method"]}')" \
+        --argjson defaultScopes "$(api GET "/clients/${uuid}/default-client-scopes" | jq -c 'map(.name) | sort')" \
+        --argjson optionalScopes "$(api GET "/clients/${uuid}/optional-client-scopes" | jq -c 'map(.name) | sort')" \
+        --argjson realmScope "$(api GET "/clients/${uuid}/scope-mappings/realm" | jq -c 'map(.name) | sort')" \
+        --argjson scorpioScope "$(api GET "/clients/${uuid}/scope-mappings/clients/$(client_uuid scorpio)" | jq -c 'map(.name) | sort')" \
+        --argjson fusekiScope "$(api GET "/clients/${uuid}/scope-mappings/clients/$(client_uuid fuseki)" | jq -c 'map(.name) | sort')" \
+        --argjson secret "$(api GET "/clients/${uuid}/client-secret" | jq -c .value)" \
+        '{$client, $defaultScopes, $optionalScopes, $realmScope, $scorpioScope, $fusekiScope, $secret}'
+}
+
+users_state() {  # users_state <dir> <suffix>: each default user's roles and required actions, and realm_user's roles
+    local u
+    for u in ${DEFAULT_USERS}; do
+        user_roles "${u}" > "$1/roles-${u}-$2"
+        api GET "/users/$(user_id "${u}")" | jq -c '.requiredActions | sort' > "$1/actions-${u}-$2"
+    done
+    user_roles realm_user > "$1/roles-realm_user-$2"
+}
+
+weaken_operator() {  # what a careless administrator might do to xana-operator
+    local uuid offline
+    uuid=$(operator_uuid)
+    api PUT "/clients/${uuid}" "$(api GET "/clients/${uuid}" | jq -c '.directAccessGrantsEnabled = true
+        | .fullScopeAllowed = true | .redirectUris = ["*"] | .attributes["pkce.code.challenge.method"] = ""')"
+    offline=$(api GET /client-scopes | jq -r '.[] | select(.name == "offline_access") | .id')
+    api PUT "/clients/${uuid}/default-client-scopes/${offline}"
+}
+
 run_hook_job() {  # runs the release's hook Job once, under another name, and waits for it
     kubectl -n "${NAMESPACE}" delete job "${TEST_JOB}" --ignore-not-found --wait
     helm -n "${NAMESPACE}" get hooks "${RELEASE}" \
@@ -127,10 +211,17 @@ state() {  # what the Job is responsible for, comparable between runs
 setup_file() {
     TOKEN=$(admin_token)
     export TOKEN
+    # whether realm_user was a Tenant-Admin before, which teardown_file restores
+    api GET "/users/$(realm_user_id)/role-mappings/realm" | jq -r 'map(.name) | index("Tenant-Admin") != null' \
+        > "${BATS_FILE_TMPDIR}/realm-user-tenant-admin"
     # what the Job adds, removed from the running realm
-    for c in xana xana-user-admin; do
+    for c in xana xana-user-admin "$(secret_value keycloak-client-secret-xana-operator CLIENT_ID)"; do
         uuid=$(client_uuid "${c}")
         [ -z "${uuid}" ] || api DELETE "/clients/${uuid}"
+    done
+    for u in ${DEFAULT_USERS}; do
+        id=$(user_id "${u}")
+        [ -z "${id}" ] || api DELETE "/users/${id}"
     done
     tenant=$(api GET /roles/Tenant-Admin)
     api DELETE "/users/$(realm_user_id)/role-mappings/realm" "[${tenant}]"
@@ -145,14 +236,35 @@ setup_file() {
     run_hook_job
     TOKEN=$(admin_token)
     state > "${BATS_FILE_TMPDIR}/first"
-    # a change by hand that the next run must keep
+    users_state "${BATS_FILE_TMPDIR}" first
+    for u in factory-admin factory-reader kms-deployer-user tenant-admin; do
+        grant_result "${u}" "$(secret_value "credential-iff-${u}" password)" > "${BATS_FILE_TMPDIR}/grant-${u}-first"
+    done
+    operator_state > "${BATS_FILE_TMPDIR}/operator-first"
+    # changes by hand that the next run must keep
     role=$(api GET /roles/kms-admin | jq -c --arg d "${DESCRIPTION}" '.description = $d')
     api PUT /roles/kms-admin "${role}"
-    jq --arg d "${DESCRIPTION}" '(.roles[] | select(.name == "kms-admin")).description = $d' \
+    set_password factory-reader "${HAND_PASSWORD}" false
+    scorpio=$(client_uuid scorpio)
+    api POST "/users/$(user_id factory-reader)/role-mappings/clients/${scorpio}" "[$(api GET "/clients/${scorpio}/roles/Subscriber")]"
+    set_password tenant-admin "${OWN_PASSWORD}" false
+    set_required_actions tenant-admin '[]'
+    api POST "/users/$(realm_user_id)/role-mappings/realm" "[$(api GET /roles/Tenant-Admin)]"
+    # a change by hand that the next run must undo: a missing role, a weakened operator client
+    fuseki=$(client_uuid fuseki)
+    api DELETE "/users/$(user_id factory-admin)/role-mappings/clients/${fuseki}" "[$(api GET "/clients/${fuseki}/roles/Factory-Admin")]"
+    weaken_operator
+    operator_state > "${BATS_FILE_TMPDIR}/operator-weakened"
+    jq --arg d "${DESCRIPTION}" '(.roles[] | select(.name == "kms-admin")).description = $d
+        | .realmUser = (.realmUser + ["Tenant-Admin"] | unique)' \
         "${BATS_FILE_TMPDIR}/first" > "${BATS_FILE_TMPDIR}/expected"
     run_hook_job
     TOKEN=$(admin_token)
     state > "${BATS_FILE_TMPDIR}/second"
+    users_state "${BATS_FILE_TMPDIR}" second
+    grant_result factory-reader "${HAND_PASSWORD}" > "${BATS_FILE_TMPDIR}/grant-factory-reader-second"
+    grant_result tenant-admin "${OWN_PASSWORD}" > "${BATS_FILE_TMPDIR}/grant-tenant-admin-second"
+    operator_state > "${BATS_FILE_TMPDIR}/operator-second"
     # a platform installed with the earlier xana: the client exists, scorpio has no Subscriber
     delete_subscriber_role
     run_hook_job
@@ -168,6 +280,21 @@ setup_file() {
 
 teardown_file() {
     kubectl -n "${NAMESPACE}" delete job "${TEST_JOB}" --ignore-not-found
+    TOKEN=$(admin_token)
+    # the users as installed: the passwords of their Secrets, tenant-admin's one-time
+    if [ -n "$(user_id factory-reader)" ]; then
+        set_password factory-reader "$(secret_value credential-iff-factory-reader password)" false || true
+        scorpio=$(client_uuid scorpio)
+        api DELETE "/users/$(user_id factory-reader)/role-mappings/clients/${scorpio}" \
+            "[$(api GET "/clients/${scorpio}/roles/Subscriber")]" || true
+    fi
+    if [ -n "$(user_id tenant-admin)" ]; then
+        set_password tenant-admin "$(secret_value credential-iff-tenant-admin password)" true || true
+        set_required_actions tenant-admin '["UPDATE_PASSWORD"]' || true
+    fi
+    if [ "$(cat "${BATS_FILE_TMPDIR}/realm-user-tenant-admin" 2>/dev/null)" = false ]; then
+        api DELETE "/users/$(realm_user_id)/role-mappings/realm" "[$(api GET /roles/Tenant-Admin)]" || true
+    fi
     # a failed run must not leave the realm with the old security settings
     if [ -s "${BATS_FILE_TMPDIR}/security-configured" ]; then
         TOKEN=$(admin_token)
@@ -183,8 +310,12 @@ setup() {
     [ "$(jq -c '[.roles[].name]' "${BATS_FILE_TMPDIR}/first")" = '["Tenant-Admin","kms-admin"]' ]
 }
 
-@test "the Job gives realm_user Tenant-Admin again" {
-    jq -e '.realmUser | index("Tenant-Admin")' "${BATS_FILE_TMPDIR}/first" > /dev/null
+@test "the Job does not give realm_user Tenant-Admin, and keeps it where realm_user holds it" {
+    # the role was deleted and recreated before the first run, so realm_user lacked it
+    run jq -e '.realmUser | index("Tenant-Admin")' "${BATS_FILE_TMPDIR}/first"
+    [ "${status}" -ne 0 ]
+    # given by hand before the second run, as on a platform installed with the earlier chart
+    jq -e '.realm | index("Tenant-Admin")' "${BATS_FILE_TMPDIR}/roles-realm_user-second" > /dev/null
 }
 
 @test "the Job adds both clients, and their Secrets' credentials work" {
@@ -260,4 +391,60 @@ setup() {
 @test "the Job keeps the realm's event listeners" {
     [ "$(jq -c .security.eventsListeners "${BATS_FILE_TMPDIR}/first")" \
         = "$(jq -c .eventsListeners "${BATS_FILE_TMPDIR}/security-old")" ]
+}
+
+@test "the Job adds the default users and tenant-admin with their roles" {
+    for u in factory-admin factory-reader; do
+        role=$([ "${u}" = factory-admin ] && echo Factory-Admin || echo Factory-Reader)
+        same "${BATS_FILE_TMPDIR}/roles-${u}-first" "{\"realm\":[],\"clients\":{\"fuseki\":[\"${role}\"],\"scorpio\":[\"${role}\"]}}"
+    done
+    same "${BATS_FILE_TMPDIR}/roles-kms-deployer-user-first" '{"realm":["kms-admin"],"clients":{}}'
+    same "${BATS_FILE_TMPDIR}/roles-tenant-admin-first" '{"realm":["Tenant-Admin"],"clients":{}}'
+}
+
+@test "the default users the Job adds sign in with the passwords of their Secrets" {
+    for u in factory-admin factory-reader kms-deployer-user; do
+        [ "$(cat "${BATS_FILE_TMPDIR}/grant-${u}-first")" = ok ]
+        [ "$(cat "${BATS_FILE_TMPDIR}/actions-${u}-first")" = '[]' ]
+    done
+}
+
+@test "the tenant-admin the Job adds has the one-time password of its Secret" {
+    [ "$(cat "${BATS_FILE_TMPDIR}/actions-tenant-admin-first")" = '["UPDATE_PASSWORD"]' ]
+    # "not fully set up", not "invalid credentials": the password is the Secret's
+    [[ "$(cat "${BATS_FILE_TMPDIR}/grant-tenant-admin-first")" == *"not fully set up"* ]]
+}
+
+@test "a second run keeps a changed password and an extra role" {
+    [ "$(cat "${BATS_FILE_TMPDIR}/grant-factory-reader-second")" = ok ]
+    jq -e '.clients.scorpio | index("Subscriber") and index("Factory-Reader")' \
+        "${BATS_FILE_TMPDIR}/roles-factory-reader-second" > /dev/null
+}
+
+@test "a second run keeps tenant-admin's own password and gives it no required action" {
+    [ "$(cat "${BATS_FILE_TMPDIR}/grant-tenant-admin-second")" = ok ]
+    [ "$(cat "${BATS_FILE_TMPDIR}/actions-tenant-admin-second")" = '[]' ]
+}
+
+@test "a second run gives back a missing role" {
+    same "${BATS_FILE_TMPDIR}/roles-factory-admin-second" '{"realm":[],"clients":{"fuseki":["Factory-Admin"],"scorpio":["Factory-Admin"]}}'
+}
+
+@test "the Job adds xana-operator with its security settings, role scope and the secret of its Secret" {
+    f="${BATS_FILE_TMPDIR}/operator-first"
+    jq -c .client "${f}" > "${BATS_TEST_TMPDIR}/client"
+    same "${BATS_TEST_TMPDIR}/client" "{\"publicClient\":false,\"standardFlowEnabled\":true,\"implicitFlowEnabled\":false,\"directAccessGrantsEnabled\":false,\"serviceAccountsEnabled\":false,\"fullScopeAllowed\":false,\"redirectUris\":[\"${REDIRECT_URI}\"],\"pkce\":\"S256\"}"
+    run jq -e '(.defaultScopes + .optionalScopes) | index("offline_access")' "${f}"
+    [ "${status}" -ne 0 ]
+    jq -e '.defaultScopes | index("roles") and index("profile") and index("email") and index("pgrest_role")' "${f}" > /dev/null
+    [ "$(jq -c '[.realmScope, .scorpioScope, .fusekiScope]' "${f}")" \
+        = '[["Tenant-Admin","kms-admin"],["Factory-Admin","Factory-Reader","Subscriber"],["Factory-Admin","Factory-Reader"]]' ]
+    [ "$(jq -r .secret "${f}")" = "$(secret_value keycloak-client-secret-xana-operator CLIENT_SECRET)" ]
+}
+
+@test "a second run puts a weakened xana-operator back and keeps its secret" {
+    # the weakening took effect
+    jq -e '.client.directAccessGrantsEnabled and (.defaultScopes | index("offline_access"))' \
+        "${BATS_FILE_TMPDIR}/operator-weakened" > /dev/null
+    [ "$(jq -S . "${BATS_FILE_TMPDIR}/operator-second")" = "$(jq -S . "${BATS_FILE_TMPDIR}/operator-first")" ]
 }

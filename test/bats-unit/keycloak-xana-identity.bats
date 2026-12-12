@@ -16,9 +16,10 @@
 #
 # The platform's identity for XANA's user management (openspec
 # keycloak-xana-user-management, contracts/platform-identity), as the platform's
-# keycloak release renders it: the roles, realm_user as the first superuser, the
-# clients xana and xana-user-admin, their Secrets, and the post-upgrade Job that
-# brings an existing realm up to date; and the realm's security settings
+# keycloak release renders it: the roles, the default users and the tenant admin
+# with their Secrets, the clients xana, xana-user-admin and xana-operator, their
+# Secrets, and the post-upgrade Job that brings an existing realm up to date; and
+# the realm's security settings
 # (helm/keycloak-realm-security): events, session limits and brute-force
 # protection, with their defaults and with an installation's own values.
 
@@ -52,13 +53,24 @@ keycloak:
     bruteForce:
       failureFactor: 5
       maxFailureWaitSeconds: 300
+  defaultUsers:
+    enabled: false
+  tenantAdmin:
+    enabled: false
 EOF_VALUES
+        # an environment's own redirect URIs of xana-operator; the state values file
+        # cannot override those of the local environment file, so they are set here
         (cd "${ROOT}/helm" && "${helmfile}" --state-values-file "${BATS_FILE_TMPDIR}/security-values.yaml" \
-            -l app=keycloak template 2>/dev/null) > "${BATS_FILE_TMPDIR}/custom.yaml"
+            -l app=keycloak template \
+            --set 'keycloak.xanaOperator.redirectUris={https://xana.example.com/api/auth/callback,https://xana.example.com/other/callback}' \
+            --set 'keycloak.xanaOperator.postLogoutRedirectUris={https://xana.example.com/}' \
+            2>/dev/null) > "${BATS_FILE_TMPDIR}/custom.yaml"
         yq -o json -I0 'select(.kind == "KeycloakRealmImport") | .spec.realm' \
             < "${BATS_FILE_TMPDIR}/custom.yaml" > "${BATS_FILE_TMPDIR}/custom-realm.json"
         yq -o json -I0 'select(.kind == "Job" and .metadata.name == "keycloak-xana-identity")' \
             < "${BATS_FILE_TMPDIR}/custom.yaml" > "${BATS_FILE_TMPDIR}/custom-job.json"
+        yq -o json -I0 'select(.kind == "Secret")' < "${BATS_FILE_TMPDIR}/custom.yaml" \
+            | jq -s . > "${BATS_FILE_TMPDIR}/custom-secrets.json"
     fi
 }
 
@@ -129,9 +141,11 @@ job_file() {
     [ -n "$(jq -r '.description // empty' <<<"${role}")" ]
 }
 
-@test "realm_user is Tenant-Admin and keeps its roles" {
+@test "realm_user is no Tenant-Admin on a new realm and keeps its roles" {
     u=$(user realm_user)
-    jq -e '.realmRoles | index("Tenant-Admin")' <<<"${u}" > /dev/null
+    [ -n "${u}" ]
+    run jq -e '.realmRoles | index("Tenant-Admin")' <<<"${u}"
+    [ "${status}" -ne 0 ]
     jq -e '.clientRoles.scorpio | index("Factory-Admin")' <<<"${u}" > /dev/null
     jq -e '.clientRoles.fuseki | index("Factory-Admin")' <<<"${u}" > /dev/null
 }
@@ -216,9 +230,9 @@ job_file() {
     [ "$(jq -r '.metadata.annotations["helm.sh/hook-delete-policy"]' <<<"${j}")" = before-hook-creation,hook-succeeded ]
 }
 
-@test "the Job's only credentials are the initial admin and the two client Secrets" {
+@test "the Job's only credentials are the initial admin, the three client Secrets and the users' Secrets" {
     refs=$(jq -c '[.spec.template.spec.containers[].env[]?.valueFrom.secretKeyRef.name] | unique' <<<"$(job)")
-    [ "${refs}" = '["keycloak-client-secret-xana","keycloak-client-secret-xana-user-admin","keycloak-initial-admin"]' ]
+    [ "${refs}" = '["credential-iff-factory-admin","credential-iff-factory-reader","credential-iff-kms-deployer-user","credential-iff-tenant-admin","keycloak-client-secret-xana","keycloak-client-secret-xana-operator","keycloak-client-secret-xana-user-admin","keycloak-initial-admin"]' ]
 }
 
 @test "the Job creates Subscriber on scorpio and gives it to xana, also when xana exists" {
@@ -329,4 +343,265 @@ job_file() {
     [ "$(job_settings "${BATS_FILE_TMPDIR}/custom-job.json" 'kc update "realms/${REALM}"')" \
         = "$(import_settings "${c}" "$(jq -c -n --argjson a "${SESSION_KEYS}" --argjson b "${BRUTE_FORCE_KEYS}" '$a + $b')")" ]
     [ "$(job_settings "${BATS_FILE_TMPDIR}/custom-job.json" 'kc update events/config')" = "$(import_settings "${c}" "${EVENT_KEYS}")" ]
+}
+
+# ---------------------------------------------------------------------------
+# The default users and the tenant admin (contracts/platform-identity)
+# ---------------------------------------------------------------------------
+
+DEFAULT_USERS='{
+  "factory-admin": {"realmRoles": ["offline_access"], "clientRoles": {"scorpio": ["Factory-Admin"], "fuseki": ["Factory-Admin"]}},
+  "factory-reader": {"realmRoles": ["offline_access"], "clientRoles": {"scorpio": ["Factory-Reader"], "fuseki": ["Factory-Reader"]}},
+  "kms-deployer-user": {"realmRoles": ["kms-admin", "offline_access"], "clientRoles": {}},
+  "tenant-admin": {"realmRoles": ["Tenant-Admin"], "clientRoles": {}}
+}'
+
+script() {  # the Job's script
+    jq -r '.spec.template.spec.containers[0].args | join("\n")' <<<"$(job)"
+}
+
+user_roles() {  # user_roles <username>: its realm and client roles in the import, sorted
+    jq -c '{realmRoles: ((.realmRoles // []) | sort), clientRoles: ((.clientRoles // {}) | map_values(sort))}' <<<"$(user "$1")"
+}
+
+@test "the default users and the tenant admin have exactly their roles" {
+    for u in factory-admin factory-reader kms-deployer-user tenant-admin; do
+        [ -n "$(user "${u}")" ]
+        [ "$(user_roles "${u}" | jq -S -c .)" = "$(jq -S -c --arg u "${u}" '.[$u] | {realmRoles: (.realmRoles | sort), clientRoles: (.clientRoles | map_values(sort))}' <<<"${DEFAULT_USERS}")" ]
+    done
+}
+
+@test "each default user has a profile Keycloak asks nothing about" {
+    for u in factory-admin factory-reader kms-deployer-user tenant-admin; do
+        r=$(user "${u}")
+        [ "$(jq -r .enabled <<<"${r}")" = true ]
+        [ -n "$(jq -r '.firstName // empty' <<<"${r}")" ]
+        [ -n "$(jq -r '.lastName // empty' <<<"${r}")" ]
+        [ "$(jq -r .email <<<"${r}")" = "${u}@example.com" ]
+        [ "$(jq -r .emailVerified <<<"${r}")" = true ]
+    done
+}
+
+@test "the default users have permanent passwords from their Secrets and no required action" {
+    for u in factory-admin factory-reader kms-deployer-user; do
+        r=$(user "${u}")
+        [ "$(jq -c '.requiredActions // []' <<<"${r}")" = '[]' ]
+        [ "$(jq -c '[.credentials[] | {type, temporary: (.temporary // false)}]' <<<"${r}")" = '[{"type":"password","temporary":false}]' ]
+        [ "$(jq -r '.credentials[0].value' <<<"${r}")" = "$(jq -r '.data.password | @base64d' <<<"$(secret "credential-iff-${u}")")" ]
+    done
+}
+
+@test "the tenant admin has a one-time password from its Secret and must change it" {
+    r=$(user tenant-admin)
+    [ "$(jq -c .requiredActions <<<"${r}")" = '["UPDATE_PASSWORD"]' ]
+    [ "$(jq -c '[.credentials[] | {type, temporary}]' <<<"${r}")" = '[{"type":"password","temporary":true}]' ]
+    [ "$(jq -r '.credentials[0].value' <<<"${r}")" = "$(jq -r '.data.password | @base64d' <<<"$(secret credential-iff-tenant-admin)")" ]
+}
+
+@test "each user's Secret has its username and an own generated password, and is backed up" {
+    passwords=()
+    for u in factory-admin factory-reader kms-deployer-user tenant-admin; do
+        s=$(secret "credential-iff-${u}")
+        [ "$(jq -r .apiVersion <<<"${s}")" = v1 ]
+        [ "$(jq -r '.data.username | @base64d' <<<"${s}")" = "${u}" ]
+        [ "$(jq -r '.data.password | @base64d | length' <<<"${s}")" -ge 32 ]
+        [ "$(jq -r '.metadata.labels["velero-backup"]' <<<"${s}")" = true ]
+        passwords+=("$(jq -r .data.password <<<"${s}")")
+    done
+    [ "$(printf '%s\n' "${passwords[@]}" | sort -u | wc -l)" -eq 4 ]
+}
+
+@test "turned off, there are neither default users, a tenant admin, nor their Secrets" {
+    [ -s "${BATS_FILE_TMPDIR}/custom-realm.json" ]
+    for u in factory-admin factory-reader kms-deployer-user tenant-admin; do
+        [ -z "$(jq -c --arg u "${u}" '.users[] | select(.username == $u)' "${BATS_FILE_TMPDIR}/custom-realm.json")" ]
+        [ -z "$(jq -c --arg n "credential-iff-${u}" '.[] | select(.metadata.name == $n)' "${BATS_FILE_TMPDIR}/custom-secrets.json")" ]
+        run grep -qE -- "default_user ${u} |--uusername ${u} |credential-iff-${u}" <<<"$(jq -c . "${BATS_FILE_TMPDIR}/custom-job.json")"
+        [ "${status}" -ne 0 ]
+    done
+    # realm_user and its Secret stay
+    [ -n "$(jq -c '.users[] | select(.username == "realm_user")' "${BATS_FILE_TMPDIR}/custom-realm.json")" ]
+}
+
+@test "the Job creates a missing user with the password of its Secret, temporary only for the tenant admin" {
+    [ -n "$(job)" ]
+    s=$(script)
+    for u in factory-admin factory-reader kms-deployer-user; do
+        grep -qE "^ *default_user ${u} [A-Za-z]+ [A-Za-z]+ \"\\\$\{PASSWORD_[A-Z_]+\}\" false$" <<<"${s}"
+    done
+    grep -qE '^ *default_user tenant-admin [A-Za-z]+ [A-Za-z]+ "\$\{PASSWORD_TENANT_ADMIN\}" true$' <<<"${s}"
+    # each password variable comes from the user's own Secret
+    for u in factory-admin factory-reader kms-deployer-user tenant-admin; do
+        var=PASSWORD_$(tr 'a-z-' 'A-Z_' <<<"${u}")
+        [ "$(jq -c --arg v "${var}" '.spec.template.spec.containers[0].env[] | select(.name == $v) | .valueFrom.secretKeyRef' <<<"$(job)")" \
+            = "{\"name\":\"credential-iff-${u}\",\"key\":\"password\"}" ]
+    done
+}
+
+@test "the Job never sets the password of a user that exists" {
+    [ -n "$(job)" ]
+    s=$(script)
+    # the password goes only into the creation of a user that is missing
+    run grep -q 'set-password\|reset-password' <<<"${s}"
+    [ "${status}" -ne 0 ]
+    body=$(sed -n '/^ *default_user() {/,/^ *}/p' <<<"${s}")
+    grep -q 'present, its password left as it is' <<<"${body}"
+    grep -q 'kc create users' <<<"${body}"
+    grep -q 'requiredActions' <<<"${body}"
+}
+
+@test "turned on, the Job has a part for each default user (the negative test above is not vacuous)" {
+    [ -n "$(job)" ]
+    for u in factory-admin factory-reader kms-deployer-user tenant-admin; do
+        grep -qE -- "default_user ${u} |--uusername ${u} |credential-iff-${u}" <<<"$(job)"
+    done
+}
+
+@test "the Job gives each default user and the tenant admin the roles of the import" {
+    [ -n "$(job)" ]
+    s=$(script)
+    for u in factory-admin factory-reader kms-deployer-user tenant-admin; do
+        got=$(grep -E -- "--uusername ${u} " <<<"${s}" | sed -E 's/.*--uusername [^ ]+ //' \
+            | jq -R -s -c 'split("\n") | map(select(length > 0)
+                | capture("^(--cclientid (?<c>[^ ]+) )?--rolename (?<r>[^ ]+)$"))
+                | {realmRoles: (map(select(.c == null) | .r) | sort),
+                   clientRoles: (map(select(.c != null)) | group_by(.c) | map({key: .[0].c, value: (map(.r) | sort)}) | from_entries)}')
+        [ "$(jq -S -c . <<<"${got}")" = "$(user_roles "${u}" | jq -S -c .)" ]
+    done
+}
+
+@test "the Job no longer gives realm_user Tenant-Admin" {
+    [ -n "$(job)" ]
+    run grep -E -- '--uusername "?\$\{REALM_USER\}"? .*Tenant-Admin' <<<"$(script)"
+    [ "${status}" -ne 0 ]
+}
+
+# ---------------------------------------------------------------------------
+# XANA's operator client (contracts/platform-identity)
+# ---------------------------------------------------------------------------
+
+OPERATOR_SCOPE='{"realm":["Tenant-Admin","kms-admin"],"scorpio":["Factory-Admin","Factory-Reader","Subscriber"],"fuseki":["Factory-Admin","Factory-Reader"]}'
+
+@test "xana-operator is confidential, with only the standard flow and PKCE S256" {
+    c=$(client xana-operator)
+    [ -n "${c}" ]
+    [ "$(jq -c '{publicClient, standardFlowEnabled, implicitFlowEnabled, directAccessGrantsEnabled, serviceAccountsEnabled, fullScopeAllowed, frontchannelLogout}' <<<"${c}")" \
+        = '{"publicClient":false,"standardFlowEnabled":true,"implicitFlowEnabled":false,"directAccessGrantsEnabled":false,"serviceAccountsEnabled":false,"fullScopeAllowed":false,"frontchannelLogout":false}' ]
+    [ "$(jq -r '.attributes["pkce.code.challenge.method"]' <<<"${c}")" = S256 ]
+    [ "$(jq -r '.attributes["oauth2.device.authorization.grant.enabled"]' <<<"${c}")" = false ]
+    [ "$(jq -r '.attributes["oidc.ciba.grant.enabled"]' <<<"${c}")" = false ]
+}
+
+@test "xana-operator redirects only to the local environment's XANA, without wildcards" {
+    c=$(client xana-operator)
+    [ "$(jq -c .redirectUris <<<"${c}")" = '["http://xana.local/api/auth/callback"]' ]
+    [ "$(jq -r '.attributes["post.logout.redirect.uris"]' <<<"${c}")" = 'http://xana.local/' ]
+    [ "$(jq -c '.webOrigins // []' <<<"${c}")" = '[]' ]
+    run grep -q '\*' <<<"$(jq -c '[.redirectUris, .attributes["post.logout.redirect.uris"]]' <<<"${c}")"
+    [ "${status}" -ne 0 ]
+}
+
+@test "outside the local environment the redirect URIs default to none" {
+    grep -qF '.StateValues | get "keycloak.xanaOperator.redirectUris" (list)' "${ROOT}/helm/values.yaml.gotmpl"
+    grep -qF '.StateValues | get "keycloak.xanaOperator.postLogoutRedirectUris" (list)' "${ROOT}/helm/values.yaml.gotmpl"
+    for env in production oep; do
+        run grep -q 'xana.local' "${ROOT}/helm/environment/${env}.yaml"
+        [ "${status}" -ne 0 ]
+    done
+}
+
+@test "an installation's own redirect URIs reach the import and the Job" {
+    c=$(jq -c '.clients[] | select(.clientId == "xana-operator")' "${BATS_FILE_TMPDIR}/custom-realm.json")
+    [ "$(jq -c .redirectUris <<<"${c}")" = '["https://xana.example.com/api/auth/callback","https://xana.example.com/other/callback"]' ]
+    [ "$(jq -r '.attributes["post.logout.redirect.uris"]' <<<"${c}")" = 'https://xana.example.com/' ]
+    body=$(jq -r '.spec.template.spec.containers[0].args | join("\n")' "${BATS_FILE_TMPDIR}/custom-job.json" \
+        | sed -n '/<<.EOF_OPERATOR/,/^ *EOF_OPERATOR/p' | sed '1d;$d')
+    [ "$(jq -c '[.redirectUris, .attributes["post.logout.redirect.uris"]]' <<<"${body}")" \
+        = '[["https://xana.example.com/api/auth/callback","https://xana.example.com/other/callback"],"https://xana.example.com/"]' ]
+}
+
+@test "xana-operator has scorpio's default scopes but offline_access, and no optional scope" {
+    c=$(client xana-operator)
+    [ "$(jq -c '.defaultClientScopes | sort' <<<"${c}")" = "$(jq -c '.defaultClientScopes - ["offline_access"] | sort' <<<"$(client scorpio)")" ]
+    run jq -e '.defaultClientScopes | index("offline_access")' <<<"${c}"
+    [ "${status}" -ne 0 ]
+    [ "$(jq -c '.optionalClientScopes // []' <<<"${c}")" = '[]' ]
+}
+
+@test "xana-operator's tokens carry scorpio's mappers: the mqtt-broker audience and the IFRIC claims" {
+    mappers() {  # mappers <clientId>: its mappers without ids, sorted by name
+        jq -c '[.protocolMappers[]? | del(.id)] | sort_by(.name)' <<<"$(client "$1")"
+    }
+    [ "$(jq -c '[.[].name]' <<<"$(mappers xana-operator)")" = '["ifric_company_id","ifric_factory_id","mqtt-broker-audience"]' ]
+    [ "$(mappers xana-operator)" = "$(mappers scorpio)" ]
+}
+
+@test "xana-operator's tokens may carry exactly the platform's roles, not offline_access" {
+    got=$(realm '{realm: ([.scopeMappings[] | select(.client == "xana-operator") | .roles[]] | sort),
+                  scorpio: ([.clientScopeMappings.scorpio[]? | select(.client == "xana-operator") | .roles[]] | sort),
+                  fuseki: ([.clientScopeMappings.fuseki[]? | select(.client == "xana-operator") | .roles[]] | sort)}')
+    [ "${got}" = "${OPERATOR_SCOPE}" ]
+    # no other client's roles
+    [ "$(realm '[.clientScopeMappings | to_entries[] | select(.value[] | .client == "xana-operator") | .key] | unique')" = '["fuseki","scorpio"]' ]
+}
+
+@test "xana-operator's Secret has its id and an own secret, which the import gives it" {
+    s=$(secret keycloak-client-secret-xana-operator)
+    [ "$(jq -r .apiVersion <<<"${s}")" = v1 ]
+    [ "$(jq -r '.data.CLIENT_ID | @base64d' <<<"${s}")" = xana-operator ]
+    [ "$(jq -r '.data.CLIENT_SECRET | @base64d | length' <<<"${s}")" -ge 32 ]
+    [ "$(jq -r '.metadata.labels["velero-backup"]' <<<"${s}")" = true ]
+    [ "$(jq -r .secret <<<"$(client xana-operator)")" = "$(jq -r '.data.CLIENT_SECRET | @base64d' <<<"${s}")" ]
+    [ "$(jq -r .data.CLIENT_SECRET <<<"${s}")" != "$(jq -r .data.CLIENT_SECRET <<<"$(secret keycloak-client-secret-xana)")" ]
+}
+
+@test "the Job sets xana-operator's security settings as the import has them, on every run" {
+    [ -n "$(job)" ]
+    s=$(script)
+    body=$(sed -n '/<<.EOF_OPERATOR/,/^ *EOF_OPERATOR/p' <<<"${s}" | sed '1d;$d')
+    [ -n "${body}" ]
+    keys='["publicClient","standardFlowEnabled","implicitFlowEnabled","directAccessGrantsEnabled","serviceAccountsEnabled","fullScopeAllowed","frontchannelLogout","redirectUris"]'
+    [ "$(jq -c --argjson k "${keys}" '. as $c | reduce $k[] as $key ({}; .[$key] = $c[$key])' <<<"${body}")" \
+        = "$(jq -c --argjson k "${keys}" '. as $c | reduce $k[] as $key ({}; .[$key] = $c[$key])' <<<"$(client xana-operator)")" ]
+    [ "$(jq -c '.attributes' <<<"${body}")" = "$(jq -c '.attributes' <<<"$(client xana-operator)")" ]
+    # merged into the live client, outside any "if missing", and never its secret
+    grep -qE 'kc update "clients/\$\{id\}" -r "\$\{REALM\}" --merge -f - <<.EOF_OPERATOR' <<<"${s}"
+    run jq -e 'has("secret")' <<<"${body}"
+    [ "${status}" -ne 0 ]
+}
+
+@test "the Job creates a missing xana-operator with its Secret's secret and scorpio's default scopes but offline_access" {
+    [ -n "$(job)" ]
+    s=$(script)
+    line=$(sed -e ':a' -e '/\\$/N; s/\\\n//; ta' <<<"${s}" | grep -E 'kc create clients .*OPERATOR_SECRET')
+    [ -n "${line}" ]
+    scopes=$(grep -oE "defaultClientScopes=\[[^]]*\]" <<<"${line}" | sed 's/^defaultClientScopes=//')
+    [ "$(jq -c 'sort' <<<"${scopes}")" = "$(jq -c '.defaultClientScopes | sort' <<<"$(client xana-operator)")" ]
+    grep -q 'optionalClientScopes=\[\]' <<<"${line}"
+}
+
+@test "the Job removes offline_access from xana-operator's default and optional scopes" {
+    [ -n "$(job)" ]
+    s=$(script)
+    grep -qF "grep ',offline_access\$'" <<<"${s}"
+    for kind in default-client-scopes optional-client-scopes; do
+        grep -qE "kc delete \"clients/\\\$\{id\}/${kind}/\\\$\{offline\}\"" <<<"${s}"
+    done
+}
+
+@test "the Job gives xana-operator the scope mappings of the import" {
+    [ -n "$(job)" ]
+    s=$(script)
+    got=$(grep -E '^ *operator_scope ' <<<"${s}" \
+        | jq -R -s -c 'split("\n") | map(select(length > 0) | ltrimstr(" ") | sub("^ *operator_scope "; "") | split(" "))
+            | group_by(.[0]) | map({key: .[0][0], value: (map(.[1]) | sort)}) | from_entries')
+    [ "$(jq -S -c . <<<"${got}")" = "$(jq -S -c 'with_entries(.value |= sort)' <<<"${OPERATOR_SCOPE}")" ]
+}
+
+@test "the Job adds xana-operator's mappers by name" {
+    [ -n "$(job)" ]
+    s=$(script)
+    for m in mqtt-broker-audience ifric_company_id ifric_factory_id; do
+        grep -qE "^ *add_mapper \"\\\$\{id\}\" \"\\\$\{OPERATOR_ID\}\" ${m} <<" <<<"${s}"
+    done
 }

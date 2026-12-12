@@ -17,7 +17,11 @@
 # keycloak-xana-user-management, contracts/platform-identity) on a platform whose
 # realm exists already: the realm import applies only when the realm is created,
 # so every upgrade reads the live realm through the admin API and adds what is
-# missing. Nothing that exists is changed or removed; a second run adds nothing.
+# missing. Nothing that exists is changed or removed, except the realm's and
+# xana-operator's security settings, which are set; a second run changes nothing.
+# An existing user's password is never set.
+{{- $defaultUsers := include "keycloak.defaultUsers" . | fromJsonArray }}
+{{- $operatorScope := include "keycloak.xanaOperatorScope" . | fromJson }}
 apiVersion: batch/v1
 kind: Job
 metadata:
@@ -132,12 +136,37 @@ spec:
           done
           client_role "${SCORPIO}" Subscriber "May create, update and delete the broker's subscriptions; changes no entity"
 
-          if [ -n "$(kc get users -r "${REALM}" -q "username=${REALM_USER}" -q exact=true --fields id --format csv --noquotes)" ]; then
-            kc add-roles -r "${REALM}" --uusername "${REALM_USER}" --rolename Tenant-Admin
-            echo "${REALM_USER}: holds Tenant-Admin"
-          else
-            echo "${REALM_USER}: missing, Tenant-Admin skipped"
-          fi
+          # realm_user is no longer given Tenant-Admin (tenant-admin is the first
+          # superuser); a realm_user that holds it keeps it
+          echo "${REALM_USER}: roles left as they are"
+
+          user_id() {  # user_id <username>: the user's id, empty when it does not exist
+            kc get users -r "${REALM}" -q "username=$1" -q exact=true --fields id --format csv --noquotes
+          }
+          default_user() {  # default_user <username> <first name> <last name> <password> <temporary>
+            if [ -n "$(user_id "$1")" ]; then
+              echo "user $1: present, its password left as it is"
+            else
+              if [ "$5" = true ]; then actions='["UPDATE_PASSWORD"]'; else actions='[]'; fi
+              # created with its password in one call, so a retry never finds it without one
+              kc create users -r "${REALM}" -s "username=$1" -s enabled=true -s "firstName=$2" -s "lastName=$3" \
+                -s "email=$1@example.com" -s emailVerified=true -s "requiredActions=${actions}" \
+                -s "credentials=[{\"type\":\"password\",\"value\":\"$4\",\"temporary\":$5}]" > /dev/null
+              echo "user $1: added (password temporary: $5)"
+            fi
+          }
+          {{- range $u := $defaultUsers }}
+          default_user {{ $u.username }} {{ $u.firstName }} {{ $u.lastName }} "${PASSWORD_{{ $u.username | upper | replace "-" "_" }}}" {{ $u.temporary }}
+          {{- range $r := $u.realmRoles }}
+          kc add-roles -r "${REALM}" --uusername {{ $u.username }} --rolename {{ $r }}
+          {{- end }}
+          {{- range $c, $roles := $u.clientRoles }}
+          {{- range $r := $roles }}
+          kc add-roles -r "${REALM}" --uusername {{ $u.username }} --cclientid {{ $c }} --rolename {{ $r }}
+          {{- end }}
+          {{- end }}
+          echo "user {{ $u.username }}: holds its roles"
+          {{- end }}
 
           if service_client "${XANA_ID}" "${XANA_SECRET}" '["roles","type"]'; then
             # also for a xana that exists with Factory-Reader only: it needs Subscriber to subscribe
@@ -167,6 +196,79 @@ spec:
               --rolename manage-users --rolename view-clients --rolename view-realm
             echo "client ${USER_ADMIN_ID}: service account holds the user-management roles"
           fi
+
+          # XANA's operator sign-in: created if missing; its security settings are set
+          # on every run, also over a change by hand, but never its secret
+          id=$(client_id "${OPERATOR_ID}")
+          if [ -n "${id}" ]; then
+            echo "client ${OPERATOR_ID}: present, its secret left as it is"
+          else
+            kc create clients -r "${REALM}" -s "clientId=${OPERATOR_ID}" -s "secret=${OPERATOR_SECRET}" -s publicClient=false \
+              -s standardFlowEnabled=true -s directAccessGrantsEnabled=false -s serviceAccountsEnabled=false \
+              -s 'defaultClientScopes={{ include "keycloak.xanaOperatorDefaultScopes" . }}' -s 'optionalClientScopes=[]' > /dev/null
+            echo "client ${OPERATOR_ID}: added"
+            id=$(client_id "${OPERATOR_ID}")
+          fi
+          kc update "clients/${id}" -r "${REALM}" --merge -f - <<'EOF_OPERATOR'
+          {{ include "keycloak.xanaOperatorSettings" . }}
+          EOF_OPERATOR
+          echo "client ${OPERATOR_ID}: flows, PKCE S256, redirect URIs and role scope set to the configured values"
+          # no offline tokens: offline_access is neither a default nor an optional scope
+          offline=$(kc get client-scopes -r "${REALM}" --fields id,name --format csv --noquotes | grep ',offline_access$' | cut -d, -f1)
+          if [ -n "${offline}" ]; then
+            if kc get "clients/${id}/default-client-scopes" -r "${REALM}" --fields id --format csv --noquotes | grep -qx "${offline}"; then
+              kc delete "clients/${id}/default-client-scopes/${offline}" -r "${REALM}"
+              echo "client ${OPERATOR_ID}: default scope offline_access removed"
+            fi
+            if kc get "clients/${id}/optional-client-scopes" -r "${REALM}" --fields id --format csv --noquotes | grep -qx "${offline}"; then
+              kc delete "clients/${id}/optional-client-scopes/${offline}" -r "${REALM}"
+              echo "client ${OPERATOR_ID}: optional scope offline_access removed"
+            fi
+          fi
+          operator_scope() {  # operator_scope <realm|clientId> <role>: lets the client's tokens carry the role
+            if [ "$1" = realm ]; then
+              path="clients/${id}/scope-mappings/realm"
+              role=$(kc get "roles/$2" -r "${REALM}")
+            else
+              scoped=$(client_id "$1")
+              path="clients/${id}/scope-mappings/clients/${scoped}"
+              role=$(kc get "clients/${scoped}/roles/$2" -r "${REALM}")
+            fi
+            if kc get "${path}" -r "${REALM}" --fields name --format csv --noquotes | grep -qx "$2"; then
+              echo "client ${OPERATOR_ID}: scope $1 $2 present"
+            else
+              printf '[%s]' "${role}" | kc create "${path}" -r "${REALM}" -f - > /dev/null
+              echo "client ${OPERATOR_ID}: scope $1 $2 added"
+            fi
+          }
+          {{- range $c, $roles := $operatorScope }}
+          {{- range $r := $roles }}
+          operator_scope {{ $c }} {{ $r }}
+          {{- end }}
+          {{- end }}
+          add_mapper() {  # add_mapper <client uuid> <clientId> <name>, the mapper's JSON on stdin: only if missing
+            if kc get "clients/$1/protocol-mappers/models" -r "${REALM}" --fields name --format csv --noquotes | grep -qx "$3"; then
+              echo "client $2: mapper $3 present"
+            else
+              kc create "clients/$1/protocol-mappers/models" -r "${REALM}" -f - > /dev/null
+              echo "client $2: mapper $3 added"
+            fi
+          }
+          add_mapper "${id}" "${OPERATOR_ID}" mqtt-broker-audience <<EOF_MAPPER
+          {"name": "mqtt-broker-audience", "protocol": "openid-connect", "protocolMapper": "oidc-audience-mapper",
+           "config": {"included.client.audience": "${MQTT_BROKER}", "access.token.claim": "true", "id.token.claim": "false"}}
+          EOF_MAPPER
+          {{- range $name := list "ifric_company_id" "ifric_factory_id" }}
+          {{- $value := ternary $.Values.keycloak.ifric.companyId $.Values.keycloak.ifric.factoryId (eq $name "ifric_company_id") }}
+          {{- if $value }}
+          add_mapper "${id}" "${OPERATOR_ID}" {{ $name }} <<'EOF_MAPPER'
+          {"name": "{{ $name }}", "protocol": "openid-connect", "protocolMapper": "oidc-hardcoded-claim-mapper",
+           "config": {"claim.value": {{ $value | toJson }}, "userinfo.token.claim": "true", "id.token.claim": "true",
+                      "access.token.claim": "true", "claim.name": "{{ $name }}", "jsonType.label": "String",
+                      "access.tokenResponse.claim": "false"}}
+          EOF_MAPPER
+          {{- end }}
+          {{- end }}
           rm -f /tmp/kcadm.config
         env:
         - name: ADMIN_USER
@@ -199,3 +301,20 @@ spec:
             secretKeyRef:
               name: keycloak-client-secret-xana-user-admin
               key: CLIENT_SECRET
+        - name: OPERATOR_ID
+          valueFrom:
+            secretKeyRef:
+              name: keycloak-client-secret-xana-operator
+              key: CLIENT_ID
+        - name: OPERATOR_SECRET
+          valueFrom:
+            secretKeyRef:
+              name: keycloak-client-secret-xana-operator
+              key: CLIENT_SECRET
+        {{- range $u := $defaultUsers }}
+        - name: PASSWORD_{{ $u.username | upper | replace "-" "_" }}
+          valueFrom:
+            secretKeyRef:
+              name: credential-iff-{{ $u.username }}
+              key: password
+        {{- end }}
