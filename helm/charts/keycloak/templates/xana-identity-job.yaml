@@ -209,9 +209,16 @@ spec:
             echo "client ${OPERATOR_ID}: added"
             id=$(client_id "${OPERATOR_ID}")
           fi
-          kc update "clients/${id}" -r "${REALM}" --merge -f - <<'EOF_OPERATOR'
-          {{ include "keycloak.xanaOperatorSettings" . }}
-          EOF_OPERATOR
+          # Field by field with -s: Keycloak 25's kcadm sends an empty body when update merges a file read from stdin.
+          {{- $op := .Values.keycloak.xanaOperator }}
+          kc update "clients/${id}" -r "${REALM}" -s publicClient=false -s standardFlowEnabled=true \
+            -s implicitFlowEnabled=false -s directAccessGrantsEnabled=false -s serviceAccountsEnabled=false \
+            -s fullScopeAllowed=false -s frontchannelLogout=false \
+            -s {{ printf "redirectUris=%s" (toJson $op.redirectUris) | squote }} \
+            -s 'attributes."pkce.code.challenge.method"=S256' \
+            -s {{ printf "attributes.\"post.logout.redirect.uris\"=%s" (join "##" $op.postLogoutRedirectUris) | squote }} \
+            -s 'attributes."oauth2.device.authorization.grant.enabled"=false' \
+            -s 'attributes."oidc.ciba.grant.enabled"=false'
           echo "client ${OPERATOR_ID}: flows, PKCE S256, redirect URIs and role scope set to the configured values"
           # no offline tokens: offline_access is neither a default nor an optional scope
           offline=$(kc get client-scopes -r "${REALM}" --fields id,name --format csv --noquotes | grep ',offline_access$' | cut -d, -f1)

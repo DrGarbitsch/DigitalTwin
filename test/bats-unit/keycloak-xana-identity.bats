@@ -117,6 +117,27 @@ job_settings() {  # job_settings <job.json> <the command's start, e.g. kc update
                        | map({(.k): (.v as $v | try ($v | fromjson) catch $v)}) | add'
 }
 
+# shellcheck disable=SC2016 # the ${id} and ${REALM} of the Job script are matched literally
+operator_job_settings() {  # operator_job_settings <job script>: the -s values of the Job's update of xana-operator, as the client's JSON
+    sed -e ':a' -e '/\\$/N; s/\\\n//; ta' <<<"$1" | grep -F 'kc update "clients/${id}" -r "${REALM}" -s ' \
+        | python3 -c '
+import json, shlex, sys
+args = shlex.split(sys.stdin.read())
+out = {}
+for flag, value in zip(args, args[1:]):
+    if flag != "-s":
+        continue
+    key, _, raw = value.partition("=")
+    if key.startswith("attributes."):
+        out.setdefault("attributes", {})[key[len("attributes."):].strip(chr(34))] = raw
+        continue
+    try:
+        out[key] = json.loads(raw)
+    except ValueError:
+        out[key] = raw
+print(json.dumps(out, separators=(",", ":")))'
+}
+
 job_file() {
     job > "${BATS_FILE_TMPDIR}/job.json"
     echo "${BATS_FILE_TMPDIR}/job.json"
@@ -514,8 +535,7 @@ OPERATOR_SCOPE='{"realm":["Tenant-Admin","kms-admin"],"scorpio":["Factory-Admin"
     c=$(jq -c '.clients[] | select(.clientId == "xana-operator")' "${BATS_FILE_TMPDIR}/custom-realm.json")
     [ "$(jq -c .redirectUris <<<"${c}")" = '["https://xana.example.com/api/auth/callback","https://xana.example.com/other/callback"]' ]
     [ "$(jq -r '.attributes["post.logout.redirect.uris"]' <<<"${c}")" = 'https://xana.example.com/' ]
-    body=$(jq -r '.spec.template.spec.containers[0].args | join("\n")' "${BATS_FILE_TMPDIR}/custom-job.json" \
-        | sed -n '/<<.EOF_OPERATOR/,/^ *EOF_OPERATOR/p' | sed '1d;$d')
+    body=$(operator_job_settings "$(jq -r '.spec.template.spec.containers[0].args | join("\n")' "${BATS_FILE_TMPDIR}/custom-job.json")")
     [ "$(jq -c '[.redirectUris, .attributes["post.logout.redirect.uris"]]' <<<"${body}")" \
         = '[["https://xana.example.com/api/auth/callback","https://xana.example.com/other/callback"],"https://xana.example.com/"]' ]
 }
@@ -558,14 +578,16 @@ OPERATOR_SCOPE='{"realm":["Tenant-Admin","kms-admin"],"scorpio":["Factory-Admin"
 @test "the Job sets xana-operator's security settings as the import has them, on every run" {
     [ -n "$(job)" ]
     s=$(script)
-    body=$(sed -n '/<<.EOF_OPERATOR/,/^ *EOF_OPERATOR/p' <<<"${s}" | sed '1d;$d')
+    body=$(operator_job_settings "${s}")
     [ -n "${body}" ]
     keys='["publicClient","standardFlowEnabled","implicitFlowEnabled","directAccessGrantsEnabled","serviceAccountsEnabled","fullScopeAllowed","frontchannelLogout","redirectUris"]'
     [ "$(jq -c --argjson k "${keys}" '. as $c | reduce $k[] as $key ({}; .[$key] = $c[$key])' <<<"${body}")" \
         = "$(jq -c --argjson k "${keys}" '. as $c | reduce $k[] as $key ({}; .[$key] = $c[$key])' <<<"$(client xana-operator)")" ]
-    [ "$(jq -c '.attributes' <<<"${body}")" = "$(jq -c '.attributes' <<<"$(client xana-operator)")" ]
-    # merged into the live client, outside any "if missing", and never its secret
-    grep -qE 'kc update "clients/\$\{id\}" -r "\$\{REALM\}" --merge -f - <<.EOF_OPERATOR' <<<"${s}"
+    [ "$(jq -cS '.attributes' <<<"${body}")" = "$(jq -cS '.attributes' <<<"$(client xana-operator)")" ]
+    # set on the live client field by field (Keycloak 25's kcadm sends an empty body for
+    # `update --merge -f -`), outside any "if missing", and never its secret
+    run grep -F -- '--merge -f -' <<<"${s}"
+    [ "${status}" -ne 0 ]
     run jq -e 'has("secret")' <<<"${body}"
     [ "${status}" -ne 0 ]
 }
