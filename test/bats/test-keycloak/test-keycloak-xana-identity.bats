@@ -185,11 +185,18 @@ teardown_file() {
     [ "$(subscription_status "${user_token}" urn:xana-identity-test:subscription-reader)" = 403 ]
 }
 
-@test "realm_user's token carries its Factory-Admin, and not Tenant-Admin on a new realm" {
+@test "realm_user's token carries its Factory-Admin" {
     c=$(claims "$(realm_user_token)")
     jq -e '.resource_access.scorpio.roles | index("Factory-Admin")' <<<"${c}" > /dev/null
-    # tenant-admin is the first superuser (test-keycloak-xana-operator.bats)
-    run jq -e '.realm_access.roles | index("Tenant-Admin")' <<<"${c}"
+}
+
+@test "a new realm gives realm_user no Tenant-Admin" {
+    # What a new realm gets is the realm import, whatever this realm's history; tenant-admin is the
+    # first superuser (test-keycloak-xana-operator.bats). That the Job doesn't add the role to an
+    # existing realm is checked before and after a run in test-keycloak-xana-identity-upgrade.bats.
+    import=$(kubectl -n "${NAMESPACE}" get keycloakrealmimport/iff-keycloak-realm-import -o json)
+    jq -e '.spec.realm.users[] | select(.username == "realm_user")' <<<"${import}" > /dev/null
+    run jq -e '.spec.realm.users[] | select(.username == "realm_user") | (.realmRoles // []) | index("Tenant-Admin")' <<<"${import}"
     [ "${status}" -ne 0 ]
 }
 
