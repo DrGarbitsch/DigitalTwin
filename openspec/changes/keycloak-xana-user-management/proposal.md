@@ -27,8 +27,29 @@ hand or is missing.
   - `Subscriber`, a client role on `scorpio` (new): may create, update and delete the
     broker's subscriptions, which the broker allows only to `Factory-Admin` and
     `Subscriber`. It grants no entity writes.
-- The installer's user `realm_user` holds `Tenant-Admin`, so every platform starts with
-  one superuser.
+- A user `tenant-admin` holds only `Tenant-Admin`, so every platform starts with one
+  superuser. Its password is generated once, kept in the Secret
+  `credential-iff-tenant-admin` and is a one-time password: Keycloak asks for a new one
+  at the first sign-in (required action `UPDATE_PASSWORD`). The value
+  `keycloak.tenantAdmin.enabled` (default `true`) turns it off. The installer's user
+  `realm_user` no longer gets `Tenant-Admin` on a new realm; on an existing realm it
+  keeps it if it has it.
+- Default users, one for each role an operator is given (value
+  `keycloak.defaultUsers.enabled`, default `true`): `factory-admin` (`Factory-Admin` on
+  `scorpio` and `fuseki`), `factory-reader` (`Factory-Reader` on both) and
+  `kms-deployer-user` (realm role `kms-admin`), each with a generated permanent password
+  in its own Secret `credential-iff-<username>` (keys `username`, `password`).
+- New confidential client `xana-operator` (name from `keycloak.xanaOperator.client`)
+  through which XANA signs operators in with the authorization code flow and PKCE
+  (`S256`) at Keycloak's login page, instead of a password grant on `scorpio`: no
+  password grant, no implicit flow, no service account; only the configured redirect
+  URIs (`keycloak.xanaOperator.redirectUris`, `postLogoutRedirectUris`; set for
+  `xana.local` in the local environment, empty elsewhere). Its tokens carry the claims
+  XANA and the platform's services read from an operator's token today (the `scorpio`
+  and `fuseki` factory roles, `Subscriber`, `Tenant-Admin`, `kms-admin`, the audience
+  `mqtt-broker`, the PostgREST role claim, the IFRIC claims, name and e-mail), and never
+  an offline token. Its Secret is `keycloak-client-secret-xana-operator`
+  (`CLIENT_ID`, `CLIENT_SECRET`).
 - New confidential client `xana` with a service account that holds `scorpio`'s
   `Factory-Reader` and `Subscriber` directly (not through the `factory-admin` client
   scope): it reads live data and subscribes to it for XANA's live updates and machine
@@ -42,10 +63,12 @@ hand or is missing.
   and `view-realm`, never `realm-admin`. Its Secret is
   `keycloak-client-secret-xana-user-admin` (`CLIENT_ID`, `CLIENT_SECRET`).
 - On a platform whose realm exists, a post-upgrade Job adds what is missing (roles,
-  `realm_user`'s `Tenant-Admin`, the two clients, their service-account roles and
-  `xana`'s audience mapper for `mqtt-broker`) through
+  the default users and `tenant-admin` with their roles, the three clients, their
+  service-account roles and `xana`'s audience mapper for `mqtt-broker`) through
   the admin API, and changes or removes nothing that exists, except the realm's
-  security settings, which it sets to the configured values.
+  security settings and the security settings of `xana-operator` (flows, PKCE,
+  redirect URIs, role scope, no `offline_access`), which it sets to the configured
+  values. It never changes an existing user's password and only adds missing roles.
 - The realm's security settings, each a Helm value under `keycloak.realmSecurity`, on
   a new realm (realm import) and on an existing one (the same post-upgrade Job, which
   sets them to the configured values):
@@ -59,16 +82,19 @@ hand or is missing.
   - brute-force protection: after 10 failed sign-ins a user is locked for 60 seconds,
     longer with further failures, up to 15 minutes; never permanently.
 - `helm/README.md` documents the roles, what each allows, how the first superuser
-  exists, and how to give the roles: in XANA's user management, or by hand in Keycloak.
+  exists, and how to give the roles: in XANA's user management, or by hand in Keycloak;
+  each default user with its roles and how to read its password; the first sign-in of
+  `tenant-admin`, how to turn it off, and how to reset its one-time password.
 
 ## Capabilities
 
 ### New Capabilities
 
 - `contracts/platform-identity`: the roles of the platform's realm that other
-  components check, who holds them from the start, and the Keycloak clients the
-  platform provides to XANA, with their rights and Secrets, on new and on existing
-  realms.
+  components check, who holds them from the start (the default users and the tenant
+  admin), and the Keycloak clients the platform provides to XANA (`xana`,
+  `xana-user-admin`, `xana-operator`), with their rights, their token contents and
+  Secrets, on new and on existing realms.
 
 - `helm/keycloak-realm-security`: the security settings of the realm `iff` (events,
   session limits, brute-force protection), their defaults as Helm values, on new and
@@ -90,6 +116,11 @@ hand or is missing.
   `tenant-user-management`.
 - Several tenants in one realm (groups, organisations): one realm is one tenant.
 - E-mail invitations: the platform has no SMTP; XANA gives temporary passwords.
+- XANA's switch from the password grant on `scorpio` to `xana-operator` (XANA-AI-PDT
+  change `operator-sessions`); `scorpio` keeps its password grant for devices' tools,
+  the tests and other users.
+- Changing a default user that exists: the upgrade never resets a password, removes a
+  role or recreates a user that an administrator changed.
 - `Factory-Writer`: kept as it is, not assigned by XANA, since neither the broker nor
   XANA checks it.
 - The `factory-admin` client scope and its role mapper (`scorpio.Factory-Admin`), which
@@ -126,8 +157,9 @@ hand or is missing.
 - Upgrade: the Job sets the events, session and brute-force settings of an existing
   realm to the configured values, also when they were changed by hand.
 - Components: `helm/charts/keycloak` (realm import, Secrets, a post-upgrade Job),
-  `helm/common.gotmpl` and `helm/values.yaml.gotmpl` (two client secrets and the client
-  names), `helm/README.md`, the chart's unit tests (`test/bats-unit`), the Keycloak
+  `helm/common.gotmpl` and `helm/values.yaml.gotmpl` (three client secrets, four user
+  passwords, the client names and `xana-operator`'s redirect URIs),
+  `helm/environment/default.yaml` (the local redirect URIs of `xana-operator`), `helm/README.md`, the chart's unit tests (`test/bats-unit`), the Keycloak
   end-to-end tests (`test/bats/test-keycloak`) and the context broker's contract test
   (`test/context-broker`).
 - Contract between components: yes. `contracts/platform-identity` is what XANA-AI-PDT
@@ -141,3 +173,11 @@ hand or is missing.
   refuses.
 - No change for running clients: existing clients, roles and users are left as they are.
   The realm's security settings change as described above.
+- New standing passwords: the default users' and `tenant-admin`'s, each in a Secret of
+  the platform namespace. `tenant-admin`'s is usable only once, to set an own password.
+  An installation that does not want them sets `keycloak.defaultUsers.enabled` or
+  `keycloak.tenantAdmin.enabled` to `false`; the upgrade then creates none, and removes
+  none that exists.
+- `xana-operator` without redirect URIs (every environment but the local one) cannot
+  sign anyone in until they are set; the client exists so that only its URIs need
+  setting.

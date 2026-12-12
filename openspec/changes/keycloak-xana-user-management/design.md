@@ -36,7 +36,10 @@ change: the first uses `xana` for automatic diagnostic runs, the second uses
 
 - Every role an operator is given, or a component checks, exists by default on new and
   existing realms.
-- Every platform has one superuser from the start.
+- Every platform has one superuser from the start, with a password only its first user
+  knows after the first sign-in, and one ready-made user for each operator role.
+- XANA signs operators in at Keycloak's login page, so that Keycloak's required
+  actions, brute-force protection and session limits apply to them.
 - XANA gets two clients, each with the least rights for its task.
 - The upgrade of an existing platform adds identity objects and never changes them.
 - The realm records security events, ends idle interactive sessions and slows down
@@ -49,6 +52,8 @@ change: the first uses `xana` for automatic diagnostic runs, the second uses
 - Several tenants per realm; e-mail invitations; fine-grained admin permissions.
 - Changing the `factory-admin` client scope or its mapper.
 - Removing `realm_user`'s `manage-users` (it stays; the installer's user is trusted).
+- Removing `Tenant-Admin` from `realm_user` on an existing realm, or changing a user
+  that exists.
 
 ## Decisions
 
@@ -62,12 +67,13 @@ Alternatives: groups or Keycloak Organizations per tenant in one realm. That nee
 per-user factory claims and group-scoped admin checks, a larger change that nothing
 asks for yet.
 
-### 2. `Tenant-Admin` is a realm role held by `realm_user`
+### 2. `Tenant-Admin` is a realm role, held by `tenant-admin`
 
 The role is about the realm, not about the broker's data, so it is a realm role and not
 a client role on `scorpio`, whose roles the broker reads. It is not composite: a
-superuser who should also work with data is given `Factory-Admin` as well, as
-`realm_user` has today. Only the installer gives it; XANA never does (its allowlist).
+superuser who should also work with data is given `Factory-Admin` as well. Only the
+installer gives it; XANA never does (its allowlist). Who holds it from the start is
+decision 14: the user `tenant-admin`, not `realm_user`.
 
 Alternatives: a client role on `scorpio` (mixes identity administration into the
 broker's client); a composite including `Factory-Admin` (couples administering users
@@ -110,7 +116,7 @@ person, but any superuser could then bypass XANA's allowlist in Keycloak's conso
 
 New realms get everything from the realm import: the two realm roles, the clients, their
 service-account users with their roles (as `service-account-fuseki` is declared today),
-and `Tenant-Admin` in `realm_user`'s realm roles.
+and the default users and `tenant-admin` (decisions 13 and 14).
 
 Existing realms get one post-upgrade hook Job, `keycloak-xana-identity`, written like
 `keycloak-kms-deployer-client`: wait for Keycloak, take a master-realm admin token,
@@ -119,8 +125,8 @@ then for each item read the live realm through the admin API (never the rendered
 what is missing: the realm roles `kms-admin` and
 `Tenant-Admin`; `Factory-Admin` and `Factory-Reader` on `scorpio` and `fuseki`;
 `Subscriber` on `scorpio`;
-`Tenant-Admin` for `realm_user` (if the user exists); each client (with its secret from
-its Secret) and its service account's role mappings; `xana`'s audience mapper for
+the default users and `tenant-admin` with their roles (decisions 13 and 14); each client
+(with its secret from its Secret) and its service account's role mappings; `xana`'s audience mapper for
 `mqtt-broker` (decision 8). An existing client keeps its
 settings and secret, but its service account is given the roles it lacks, so that a run
 that stopped after creating a client completes it on the retry. Adding a role mapping
@@ -129,9 +135,9 @@ uses `kcadm.sh` from the platform's own Keycloak image, which has no `jq`; the
 `curl` image of the KMS deployer's Job would need JSON parsing in shell for this many
 lookups.
 
-The realm's security settings (decisions 10 to 12) are the exception to "only adds":
-they are realm settings, not objects, and the Job sets them to the configured values on
-every run (decision 9).
+The realm's security settings (decisions 10 to 12) and the security settings of
+`xana-operator` (decision 17) are the exception to "only adds": they are settings, not
+objects, and the Job sets them to the configured values on every run (decision 9).
 
 Alternatives: one Job per item (more hooks and more waiting); changing the realm import
 to be applied on every upgrade (the operator cannot, and it would overwrite hand-made
@@ -337,6 +343,8 @@ repeated wrong passwords:
   and many manual steps use with the password from its Secret;
 - operators and users created in XANA or by hand, signing in through Keycloak's login
   page or a password grant on `scorpio`.
+- the default users `factory-admin`, `factory-reader`, `kms-deployer-user` and
+  `tenant-admin` (decisions 13 and 14), with the passwords of their Secrets.
 
 The service accounts sign in with client secrets; Keycloak's brute-force detection is
 per user and counts no failed client authentication. The master realm's `admin`, which
@@ -358,14 +366,173 @@ Alternatives: permanent lockout (an attacker disables any user for good);
 a lower failure factor (more accidental lockouts of devices' onboarding users);
 no protection.
 
+### 13. A default user for each operator role
+
+`factory-admin` (`Factory-Admin` on `scorpio` and `fuseki`, the mapping `realm_user` has
+today), `factory-reader` (`Factory-Reader` on both) and `kms-deployer-user` (the realm
+role `kms-admin`, which XANA's KMS deploy checks among realm roles, decision 3) let a
+platform be used and tested with each role from the start, without the installer's
+all-purpose `realm_user`. Each password is generated once (`randAlphaNum 32` in
+`helm/common.gotmpl`) and kept in its own Secret `credential-iff-<username>` (keys
+`username`, `password`, labelled for backup) with `lookup`, as
+`credential-iff-realm-user-iff` is; the realm import reads the Secret when it exists,
+so a re-rendered import matches the Secret. `lookup` returns nothing in
+`helm template` and dry runs, so a rendering there shows a fresh value; only an
+install or upgrade against the cluster keeps it. The passwords are permanent: these
+users are for tools, tests and first steps, like `realm_user`, whose password is
+permanent too.
+
+Each user has a first name, a last name and an e-mail address
+`<username>@example.com` with `emailVerified` true: Keycloak 25's user profile
+requires the three attributes for users, and adds the required action `VERIFY_PROFILE`
+to a user who lacks one, which would refuse password grants. `realm_user` uses
+`user@example.com`; `example.com` is reserved for examples and delivers no mail. The
+factory users hold the realm role `offline_access`, as `realm_user` does, so that their
+`scorpio` refresh tokens behave like every other user's.
+
+On an existing realm the Job creates a missing user with these attributes and the
+password of its Secret, and gives an existing one the roles it lacks (adding a held role
+changes nothing). It never sets the password of a user that exists, never removes a
+role and never changes other attributes: an administrator may have changed them on
+purpose. `keycloak.defaultUsers.enabled` (default `true`) turns the users, their Secrets
+and their part of the Job off; turning it off later removes nothing from the realm.
+
+Alternatives: no default users (every platform starts with `realm_user` only, which
+holds every role and is shared by the tests); one Secret with every password (one
+`kubectl` read hands out every role).
+
+### 14. The first superuser is `tenant-admin`, with a one-time password
+
+`tenant-admin` holds only `Tenant-Admin` (decision 2: no data rights), and its generated
+password in `credential-iff-tenant-admin` is temporary: the user has the required action
+`UPDATE_PASSWORD`, so Keycloak's login page asks for an own password at the first
+sign-in. After that the Secret's value no longer works, and nobody who can read the
+namespace's Secrets can act as the superuser. A password grant cannot run a required
+action; Keycloak refuses it with "Account is not fully set up", so the user signs in the
+first time through a client with the browser flow (`xana-operator`, decision 15, or
+Keycloak's account console).
+
+`realm_user` no longer gets `Tenant-Admin` on a new realm: it is the installer's
+technical user, its password is permanent and readable by everyone with access to the
+namespace, and the tests and tools use it. On an existing realm the Job neither gives
+nor removes it: a platform whose superuser was `realm_user` keeps working, and an
+administrator removes the role by hand when `tenant-admin` is set up.
+
+When the one-time password expired (a temporary password expires only under a password
+policy with an expiry, which the realm does not set, or when an administrator's
+*execute actions* link times out) or is no longer known, an
+administrator sets a new temporary password in the admin console (*Users* →
+`tenant-admin` → *Credentials* → *Reset password*, *Temporary* on) or with `kcadm.sh
+set-password --temporary` in the Keycloak pod and adds `UPDATE_PASSWORD` again;
+`helm/README.md` gives both. The Job does not reset it: it cannot tell a forgotten
+password from one the user set.
+
+`keycloak.tenantAdmin.enabled` (default `true`) turns the user, its Secret and its part
+of the Job off, for an installation that names its superuser otherwise.
+
+Alternatives: keeping `realm_user` as superuser (a shared, permanent, widely readable
+password with every right); a permanent password for `tenant-admin` (anyone who reads
+the Secret is the superuser forever).
+
+### 15. XANA signs operators in through `xana-operator` with code and PKCE
+
+XANA signs operators in today with a password grant on `scorpio`. A password grant
+cannot run required actions, so a user created in XANA with a temporary password, or
+`tenant-admin` (decision 14), cannot sign in at all; and every password passes through
+XANA. With the authorization code flow at Keycloak's login page, Keycloak runs
+`UPDATE_PASSWORD` and every other required action, counts failed sign-ins for its
+brute-force protection (decision 12), and binds the session to its own session limits
+(decision 11); XANA never sees a password.
+
+The new client `xana-operator` (value `keycloak.xanaOperator.client`) is confidential:
+XANA's backend exchanges the code with the client secret, as a server-side client
+should. PKCE with `S256` (`pkce.code.challenge.method`) is required on top, so that an
+intercepted code is useless without the verifier. The standard flow is the only flow:
+no password grant, no implicit flow, no service account (XANA's own runs use `xana`).
+The redirect URIs are exactly the configured callbacks, no wildcards, since a wildcard
+lets an attacker's page on a matching URL receive codes. The helmfile environments do
+not know XANA's host; XANA's own chart uses `xana.local` locally, so the local
+environment (`helm/environment/default.yaml`) sets
+`http://xana.local/api/auth/callback` and `http://xana.local/`, and the other
+environments leave them empty: the client exists, refuses every sign-in until an
+installation sets `keycloak.xanaOperator.redirectUris` and
+`keycloak.xanaOperator.postLogoutRedirectUris`, and `helm/README.md` says so.
+Front-channel logout is off: XANA ends a session with the end-session endpoint.
+
+`scorpio` stays as it is: devices' tools, the tests, `ttl_test.py`, `loadgen.py` and
+users with scripts use its password grant.
+
+The client secret is generated once into `keycloak-client-secret-xana-operator`, keys
+`CLIENT_ID` and `CLIENT_SECRET`, by the template of `keycloak-client-secret-xana`, and
+the realm import reads it from there when it exists (decision 6).
+
+Alternatives: a public client with PKCE only (XANA's backend can keep a secret, and a
+confidential client cannot be used by another web page); the code flow on `scorpio`
+(a public client with a password grant and `offline_access`, used by many; its
+settings cannot be tightened without breaking them).
+
+### 16. What an operator's token carries, and why
+
+The claims are those that XANA and the platform's services read from an operator's
+token of `scorpio` today, and no more:
+
+| Claim | From | Read by |
+|---|---|---|
+| `resource_access.scorpio.roles`: `Factory-Admin`, `Factory-Reader`, `Subscriber` | the user's client roles, scope `roles`, scope mappings | the broker (contract `contracts/context-broker`), the MQTT bridge's ACL, XANA's role checks |
+| `resource_access.fuseki.roles`: `Factory-Admin`, `Factory-Reader` | the same | Fuseki |
+| `realm_access.roles`: `Tenant-Admin`, `kms-admin` | the user's realm roles, scope `roles`, scope mappings | XANA's user management and KMS deploy |
+| `aud` contains `mqtt-broker` | protocol mapper `mqtt-broker-audience`, as on `scorpio` and `xana` | the MQTT bridge (`verify-token-audience`) |
+| `aud` contains `scorpio`, `fuseki` | `audience resolve` of scope `roles`, for the clients whose roles the token carries | nothing checks it today; Keycloak adds it |
+| `role` | client scope `pgrest_role` | PostgREST, XANA's history view |
+| `ifric_company_id`, `ifric_factory_id` | hard-coded claim mappers with `keycloak.ifric.*`, as on `scorpio`, where set | XANA (`auth.py`), IFRIC services |
+| `preferred_username`, `name`, `given_name`, `family_name`, `email`, `email_verified` | client scopes `profile`, `email` | XANA's operator display |
+
+The default client scopes are `scorpio`'s (`keycloak.alerta.defaultClientScopes`)
+without `offline_access`, so that the profile, e-mail, role and PostgREST claims stay
+as they are. `fullScopeAllowed` is false, and scope mappings name the roles above: with
+the full scope, the token would also carry every other role of the user, among them the
+realm role `offline_access`, `uma_authorization`, the default-roles composite and
+`realm-management`'s `manage-users` of a user like `realm_user`, which XANA does not
+need (it manages users with `xana-user-admin`). `Factory-Writer` is left out, since
+nothing checks it.
+
+No offline token: Keycloak issues an offline refresh token only when the client
+session's scopes contain the client scope `offline_access` (decision 11), which must be
+a default or optional scope of the client, and the user's realm role `offline_access`
+is in the client's role scope. `xana-operator` has neither: the scope is not attached,
+and `fullScopeAllowed` false without a scope mapping of `offline_access` keeps the role
+out. A request for `scope=offline_access` therefore gives an ordinary refresh token
+(`typ` `Refresh`), whose session the realm's session limits end.
+
+### 17. The Job sets `xana-operator`'s security settings on every upgrade
+
+As with the realm's security settings (decision 9), the client's security settings are
+set, not only added: on every run the Job sets `publicClient` false, the standard flow
+on, the password grant, the implicit flow and the service account off,
+`fullScopeAllowed` false, the PKCE method `S256`, the redirect URIs and post-logout
+redirect URIs to the configured ones; adds the scope mappings of decision 16; and
+removes `offline_access` from the client's default and optional scopes if it is there.
+It creates the client if missing, with the secret from its Secret, the default scopes
+and the protocol mappers of decision 16, and adds a missing mapper by name. It never
+changes the secret of a client that exists: XANA reads the Secret, and rotating it is
+documented (decision 6). A weakened client (a hand-made password grant, a wildcard
+redirect URI, `offline_access`) is therefore put back on the next upgrade. Redirect URIs
+are changed through the values, not the admin console; `helm/README.md` says so.
+
+Alternatives: creating it only (a client weakened by hand stays weak); a separate Job
+(one more wait and token).
+
 ## Architectural implications
 
 - `contracts/platform-identity` becomes the place that names the realm's roles and the
   clients other components rely on. XANA-AI-PDT reads the role and Secret names from it.
 - The platform relies on the broker's role `Subscriber` (`contracts/context-broker`); a
   broker update may no longer change what it allows.
-- The Job `keycloak-xana-identity` now also sets realm settings, so its rule is "adds
-  identity objects, sets the security settings" (decision 9).
+- The Job `keycloak-xana-identity` now also sets realm settings and `xana-operator`'s
+  security settings, so its rule is "adds identity objects, sets the security
+  settings" (decisions 9 and 17).
+- XANA-AI-PDT's change `operator-sessions` relies on `xana-operator` and its token
+  contents (decisions 15 and 16) and drops the password grant on `scorpio`.
 - The realm gains a standing secret that can manage users. It is as powerful as
   `realm_user`'s `manage-users`, limited to non-admin roles by Keycloak and to XANA's
   allowlist by XANA.
@@ -386,8 +553,14 @@ no protection.
   Job; the Job reads it from `keycloak-initial-admin` and prints no secret.
 - [A hand-made client named `xana` with other settings] → left as it is (spec); the
   Job logs that it exists, and XANA's health shows what fails.
-- [`realm_user` was renamed or removed on a platform] → the Job skips the assignment
-  and logs it; the documentation says how to give `Tenant-Admin` by hand.
+- [A default user's or `tenant-admin`'s Secret is read by someone with access to the
+  namespace] → they act as that user; for `tenant-admin` only until its first sign-in
+  (decision 14). The values turn the users off; the README lists every such Secret.
+- [`tenant-admin` exists with a forgotten one-time password] → an administrator resets
+  it as documented; the Job does not.
+- [`xana-operator` has no redirect URIs outside the local environment] → no operator can
+  sign in through it until the values are set; XANA keeps using its present sign-in
+  until its change `operator-sessions` is deployed.
 - [The Job adds the mapper to a hand-made `xana`] → the one addition it makes to an
   existing client; it only widens the token's audience to the MQTT broker, which then
   grants what the client's roles allow.
