@@ -268,6 +268,9 @@ test-postgres-load:
 FLINK_PLAN_IMAGE ?= iff-flink-plan
 FLINK_PLAN_HELMFILE ?= helmfile
 FLINK_PLAN_ENVIRONMENTS := default highthroughput
+# A SPARQL shape's target class with this many subclasses in the knowledge: a
+# condition with one comparison per class overflowed the planner (#1324).
+FLINK_PLAN_SUBCLASSES := 1000
 FLINK_PLAN_DIR := $(CURDIR)/flink-plan
 flink-plan-image:
 	DOCKER_BUILDKIT=1 docker build -q --target plan -t $(FLINK_PLAN_IMAGE) ../../FlinkSqlGateway
@@ -299,6 +302,21 @@ test-flink-plan:
 				|| exit 1; \
 			$(PYTHON) tests/flink_plan/run_plan.py $$name.sql --image $(FLINK_PLAN_IMAGE) || exit 1; \
 		done; \
+	done
+	@for engine in classic ladder; do \
+		src=tests/e2e-kms; \
+		if [ $$engine = ladder ]; then src=$(CURDIR)/e2e-kms-ladder; fi; \
+		dir=$(CURDIR)/e2e-kms-subclasses-$$engine; \
+		name=$(FLINK_PLAN_DIR)/$$engine-subclasses; \
+		echo "Plan the validation of the e2e KMS with $(FLINK_PLAN_SUBCLASSES) subclasses of a SPARQL target class, SPARQL_ENGINE=$$engine"; \
+		$(PYTHON) tests/e2e-kms/with_subclasses.py $$src $$dir E2EQueryMachine $(FLINK_PLAN_SUBCLASSES) || exit 1; \
+		$(MAKE) -s helm SPARQL_ENGINE=$$engine SHACL=$$dir/shacl.ttl KNOWLEDGE=$$dir/knowledge.ttl \
+			MODEL=$$dir/model-instance.jsonld > /dev/null || exit 1; \
+		(cd ../../helm && $(FLINK_PLAN_HELMFILE) -f helmfile-shacl.yaml template) \
+			> $$name.yaml 2> $$name.err || { cat $$name.err; exit 1; }; \
+		$(PYTHON) tests/flink_plan/plan_sql.py $$name.yaml $(FLINK_PLAN_DIR)/sql-core.yaml -o $$name.sql \
+			|| exit 1; \
+		$(PYTHON) tests/flink_plan/run_plan.py $$name.sql --image $(FLINK_PLAN_IMAGE) || exit 1; \
 	done
 
 
