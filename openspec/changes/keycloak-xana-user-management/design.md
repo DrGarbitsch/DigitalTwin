@@ -522,6 +522,84 @@ are changed through the values, not the admin console; `helm/README.md` says so.
 Alternatives: creating it only (a client weakened by hand stays weak); a separate Job
 (one more wait and token).
 
+### 18. The Job says which Secret's password applies, and its log stays
+
+A platform on which a default user existed before the chart created it (for example a
+`factory-admin` made by hand) keeps that user's password, as decision 13 wants; but the
+user's Secret `credential-iff-<username>` then holds a password that does not work, and
+the README's command for reading it misleads. The admin API cannot check a password: only
+a sign-in can, which the realm counts as a failed sign-in for its brute-force protection
+(decision 12) and records as a `LOGIN_ERROR` event (decision 10), on every upgrade. So the
+Job does not check; it logs one line per default user and `tenant-admin`:
+
+- `user <username>: added with the password of Secret credential-iff-<username>` (for
+  `tenant-admin` with `(one-time: Keycloak asks for a new one at the first sign-in)`)
+  when it created the user;
+- `user <username>: exists, password not changed; the password in Secret credential-iff-<username> may not apply to it`
+  when the user existed.
+
+The lines that the user holds its roles stay as they are. "May": the Secret's password
+does apply when the realm import or an earlier run created the user with it and nobody
+changed it since, which the Job cannot tell from a change by hand. `helm/README.md`
+says when it applies and how to make it apply: set the Secret's password with
+`kcadm.sh set-password` in the Keycloak pod or in the admin console, or delete the user so
+that the next upgrade creates it with the Secret's password.
+
+The Job's hook delete policy becomes `before-hook-creation` only (it was
+`before-hook-creation,hook-succeeded`): a succeeded Job stays with its pod until the
+next upgrade replaces it, so `kubectl -n iff logs job/keycloak-xana-identity` shows the
+last run's lines. The script prints no secret (its unit test), so the log may stay.
+
+Alternatives: a test sign-in with the Secret's password (failed sign-ins and events on
+every upgrade, and a lockout after ten upgrades within the brute-force window); setting the
+password of an existing user (overwrites an administrator's choice, which decision 13
+forbids); a `ttlSecondsAfterFinished` (Helm's `hook-succeeded` deletes the Job at once
+anyway, and a fixed time is either too short to read or arbitrary).
+
+### 19. A XANA login theme, only for `xana-operator`
+
+The sign-in stays a redirect to Keycloak's login page for everyone (decision 15), but an
+operator who signs in to XANA should see a page that looks like XANA, not like the
+platform's `fusion`. Keycloak chooses the login theme per client when the client has the
+attribute `login_theme`, and falls back to the realm's `loginTheme` otherwise. So the
+Keycloak image gets a second login theme, `xana`, and only `xana-operator` gets
+`login_theme`, from the value `keycloak.xanaOperator.loginTheme` (default `xana`). The
+realm's `loginTheme` stays `fusion`: Keycloak's consoles, Alerta and every other client
+keep their pages. An empty value leaves the client on the realm's theme; another theme of
+the image can be named instead. The attribute is part of `keycloak.xanaOperatorSettings`,
+so the realm import has it and the Job sets it on every run with the client's other
+settings (decision 17), field by field with `-s` (Keycloak 25's `kcadm update` sends an
+empty body for a merged file from stdin).
+
+The theme's parent is `base`, as `fusion`'s is since the fix of #1373 and #1374, and not
+`fusion`:
+`fusion` renders the sign-in form with its own `login.ftl` (a page of its own, with
+PatternFly 3 from Keycloak's common resources and the IndustryFusion header), and its
+`messages_en.properties` are the account console's. With `fusion` as parent, `xana` would
+still override the template, the sign-in form, the styles, the PatternFly styles and all
+class mappings, and inherit nothing it wants. With `base` it overrides only
+`template.ftl` (the page around every form: XANA's card, mark and wordmark), its
+messages (the wording) and its class mappings and styles; every page (`login.ftl`,
+`login-update-password.ftl`, `login-reset-password.ftl`, `error.ftl`, `info.ftl`,
+`login-page-expired.ftl`, `logout-confirm.ftl`, …) comes from `base` and keeps
+Keycloak 25's form ids, fields and scripts, which the end-to-end tests and XANA's
+sign-in rely on. `base`'s `login.ftl` offers "forgot password" and "register" only when the
+realm allows them, and the realm allows neither, so the theme adds no link.
+
+The look is XANA's own (XANA-AI-PDT, `frontend/`, Apache-2.0, IndustryFusion): the
+colour tokens of `src/ui/tokens.css` (dark first, light by the browser's
+`prefers-color-scheme`), the card and sign-in layout of `src/app/app.css` and
+`src/ui/ui.css`, the ring mark and the "XANA AI" wordmark of `src/assets/brand/` and the
+favicons of `public/`, copied into the theme. XANA bundles no font: it uses the system
+font stack, and so does the theme. A page loads only the theme's and Keycloak's own
+resources, nothing from outside. The theme uses no PatternFly: its class mappings name
+its own classes, styled by `css/xana.css`.
+
+Alternatives: the realm's `loginTheme` `xana` (every client's sign-in would look like
+XANA); XANA's own sign-in form with a password grant (decision 15 rules it out);
+`keycloak` as parent (PatternFly 5 pages restyled against their grain, and Keycloak's
+look shows through on every page the CSS misses).
+
 ## Architectural implications
 
 - `contracts/platform-identity` becomes the place that names the realm's roles and the
@@ -569,6 +647,12 @@ Alternatives: creating it only (a client weakened by hand stays weak); a separat
 - [The Job adds the mapper to a hand-made `xana`] → the one addition it makes to an
   existing client; it only widens the token's audience to the MQTT broker, which then
   grants what the client's roles allow.
+- [An administrator's hand-made `factory-admin` keeps its password while its Secret
+  holds another] → the Job's log says so per user (decision 18), and `helm/README.md`
+  says how to make the Secret's password apply or to have the user recreated.
+- [The theme `xana` drifts from XANA's look] → it copies XANA's tokens and brand images
+  of today; a new XANA look needs a theme update in this repository. The page's form ids
+  and fields are `base`'s, so a drift is only visual.
 - [The secret of `xana` leaks] → an attacker reads the factory's data, also from the
   MQTT broker's SparkplugB topics, and can create,
   change or delete any subscription, sending the data to an endpoint of their choice or

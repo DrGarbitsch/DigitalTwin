@@ -200,6 +200,24 @@ its other settings.
 - **WHEN** `factory-admin` exists without `fuseki`'s `Factory-Admin`, and the chart is upgraded
 - **THEN** it holds `Factory-Admin` on `scorpio` and on `fuseki` afterwards
 
+### Requirement: The upgrade says whether a default user's Secret applies
+
+The upgrade SHALL log one line for each default user and for `tenant-admin`: for a user
+it creates, that it was added with the password of its Secret
+`credential-iff-<username>`; for a user that exists, that its password was not changed
+and that the password in its Secret may not apply to it. The log SHALL be readable after
+a successful upgrade, until the next upgrade.
+
+#### Scenario: The upgrade's log names a user it adds
+
+- **WHEN** the chart is upgraded on a platform without the user `factory-reader`
+- **THEN** the upgrade Job's log has the line `user factory-reader: added with the password of Secret credential-iff-factory-reader`
+
+#### Scenario: The upgrade's log warns that a Secret may not apply
+
+- **WHEN** `factory-reader` exists, an administrator changed its password, and the chart is upgraded
+- **THEN** the upgrade Job's log has the line `user factory-reader: exists, password not changed; the password in Secret credential-iff-factory-reader may not apply to it`, and the changed password still works
+
 ### Requirement: XANA's client for automatic runs reads and subscribes to live data
 
 The realm SHALL contain a confidential client `xana` with a service account and no
@@ -370,6 +388,53 @@ the secret of an existing operator client.
 - **WHEN** the operator client exists with the password grant on, PKCE off, a wildcard redirect URI and `offline_access` among its default scopes, and the chart is upgraded
 - **THEN** afterwards the password grant is off, PKCE `S256` is required, the redirect URIs are the configured ones, `offline_access` is neither a default nor an optional scope, and the client's secret is unchanged
 
+### Requirement: The operator client's sign-in pages look like XANA
+
+The operator client SHALL have the client attribute `login_theme` set to the value
+`keycloak.xanaOperator.loginTheme` (default `xana`, a login theme of the platform's
+Keycloak image); an empty value SHALL leave it with the realm's theme. The realm's
+login theme SHALL stay `fusion` for every other client. The upgrade SHALL set the
+attribute to the configured value on every run, as it sets the client's other security
+settings.
+
+#### Scenario: An operator's sign-in page looks like XANA
+
+- **WHEN** an authorization request for the operator client is sent with the default values
+- **THEN** Keycloak answers with the sign-in form of the theme `xana`: its styles come from the theme's resources (`/resources/…/login/xana/`), and its title is "Sign in to XANA"
+
+#### Scenario: Other clients keep the realm's theme
+
+- **WHEN** an authorization request for another client of the realm, such as Keycloak's account console, is sent
+- **THEN** Keycloak answers with the sign-in form of the theme `fusion`, and the page has none of the theme `xana`'s resources
+
+#### Scenario: The realm's login theme stays fusion
+
+- **WHEN** the platform is rendered with the default values
+- **THEN** the realm import's `loginTheme` is `fusion`, and only the operator client has the attribute `login_theme`
+
+#### Scenario: An upgrade sets the operator client's login theme
+
+- **WHEN** the operator client exists without the attribute `login_theme`, or with another value, and the chart is upgraded
+- **THEN** afterwards the attribute is the value of `keycloak.xanaOperator.loginTheme`, and the client's secret is unchanged
+
+### Requirement: The XANA login theme covers an operator's pages
+
+The theme `xana` SHALL show XANA's name, mark and colours on every page an operator can
+reach in a sign-in through the operator client: the sign-in form ("Sign in to XANA"),
+the new-password page of a temporary password ("Set your own password to continue to
+XANA"), the error, information and expired-sign-in pages and the sign-out confirmation.
+It SHALL load nothing from outside Keycloak.
+
+#### Scenario: A temporary password is replaced on a XANA page
+
+- **WHEN** a user with a temporary password signs in through the operator client
+- **THEN** the page that asks for a new password is of the theme `xana` and says "Set your own password to continue to XANA"
+
+#### Scenario: The theme loads nothing from outside
+
+- **WHEN** a page of the theme `xana` is rendered
+- **THEN** every style, script and image it names is under Keycloak's own `/resources/` path, its fonts are the system's, and it offers no "forgot password" or "register" link that the realm does not allow
+
 ### Requirement: XANA's client for user management has only user rights
 
 The realm SHALL contain a confidential client `xana-user-admin` with a service account
@@ -458,6 +523,18 @@ SHALL name the Secrets of the three XANA clients.
 - **WHEN** an administrator follows the manual steps in `helm/README.md` to give a new user `Factory-Reader`
 - **THEN** that user's token for `scorpio` carries `Factory-Reader` and the broker lets the user read an entity
 
+### Requirement: The operator client's login theme is documented
+
+`helm/README.md` SHALL describe the login theme `xana` of the operator client: which
+pages it covers, that every other client keeps the realm's theme `fusion`, the value
+`keycloak.xanaOperator.loginTheme`, and how to switch it off (empty, the realm's theme)
+or to choose another theme of the Keycloak image.
+
+#### Scenario: Switching the theme off by the documentation
+
+- **WHEN** an administrator sets `keycloak.xanaOperator.loginTheme` to an empty value as `helm/README.md` says, and upgrades the chart
+- **THEN** a sign-in through the operator client shows the realm's theme `fusion`
+
 ### Requirement: The default users are documented
 
 `helm/README.md` SHALL list each default user, `tenant-admin` and `realm_user` with its
@@ -471,3 +548,16 @@ the local environment.
 
 - **WHEN** an administrator follows the `kcadm.sh` steps of `helm/README.md` to reset the password of `tenant-admin`
 - **THEN** `tenant-admin` has a temporary password and the required action `UPDATE_PASSWORD`, and signs in with it once to set an own password
+
+### Requirement: Default users that existed before are documented
+
+`helm/README.md` SHALL say that the password in a default user's or `tenant-admin`'s
+Secret does not apply to a user that existed before the chart created it or whose
+password was changed; how to see this in the upgrade Job's log; and how to make the
+Secret's password apply (with `kcadm.sh` in the Keycloak pod or in the admin console) or
+to have the next upgrade recreate the user with it (by deleting the user).
+
+#### Scenario: Making a Secret's password apply to an existing user
+
+- **WHEN** `factory-admin` existed before the upgrade with another password, and an administrator follows the `kcadm.sh` steps of `helm/README.md` to set the password of its Secret
+- **THEN** `factory-admin` signs in with the password of `credential-iff-factory-admin`

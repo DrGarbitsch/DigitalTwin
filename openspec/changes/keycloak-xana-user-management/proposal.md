@@ -50,6 +50,13 @@ hand or is missing.
   `mqtt-broker`, the PostgREST role claim, the IFRIC claims, name and e-mail), and never
   an offline token. Its Secret is `keycloak-client-secret-xana-operator`
   (`CLIENT_ID`, `CLIENT_SECRET`).
+- XANA's operators see a Keycloak login page that looks like XANA: a new login theme
+  `xana` in the platform's Keycloak image (parent `base`; XANA's colours, mark and
+  wordmark; title "Sign in to XANA"; the new-password page says "Set your own password
+  to continue to XANA"), set only on `xana-operator` through its client attribute
+  `login_theme` (value `keycloak.xanaOperator.loginTheme`, default `xana`; empty for the
+  realm's theme). The realm's `loginTheme` stays `fusion` for every other client. The
+  upgrade sets the attribute with the client's other security settings.
 - New confidential client `xana` with a service account that holds `scorpio`'s
   `Factory-Reader` and `Subscriber` directly (not through the `factory-admin` client
   scope): it reads live data and subscribes to it for XANA's live updates and machine
@@ -67,8 +74,11 @@ hand or is missing.
   service-account roles and `xana`'s audience mapper for `mqtt-broker`) through
   the admin API, and changes or removes nothing that exists, except the realm's
   security settings and the security settings of `xana-operator` (flows, PKCE,
-  redirect URIs, role scope, no `offline_access`), which it sets to the configured
-  values. It never changes an existing user's password and only adds missing roles.
+  redirect URIs, role scope, no `offline_access`, login theme), which it sets to the
+  configured values. It never changes an existing user's password and only adds missing
+  roles. Its log names, per default user, whether it added the user with the password of
+  its Secret, or found it existing, so that the Secret's password may not apply; the Job
+  stays after a successful run, so that `kubectl logs` shows it until the next upgrade.
 - The realm's security settings, each a Helm value under `keycloak.realmSecurity`, on
   a new realm (realm import) and on an existing one (the same post-upgrade Job, which
   sets them to the configured values):
@@ -83,8 +93,10 @@ hand or is missing.
     longer with further failures, up to 15 minutes; never permanently.
 - `helm/README.md` documents the roles, what each allows, how the first superuser
   exists, and how to give the roles: in XANA's user management, or by hand in Keycloak;
-  each default user with its roles and how to read its password; the first sign-in of
-  `tenant-admin`, how to turn it off, and how to reset its one-time password.
+  each default user with its roles and how to read its password, and what to do when the
+  user existed before and its Secret's password does not apply; the first sign-in of
+  `tenant-admin`, how to turn it off, and how to reset its one-time password;
+  `xana-operator`'s login theme and how to switch it off.
 
 ## Capabilities
 
@@ -156,7 +168,8 @@ hand or is missing.
   `helm/README.md` documents.
 - Upgrade: the Job sets the events, session and brute-force settings of an existing
   realm to the configured values, also when they were changed by hand.
-- Components: `helm/charts/keycloak` (realm import, Secrets, a post-upgrade Job),
+- Components: `Keycloak/themes` (the login theme `xana`, built into the platform's
+  Keycloak image), `helm/charts/keycloak` (realm import, Secrets, a post-upgrade Job),
   `helm/common.gotmpl` and `helm/values.yaml.gotmpl` (three client secrets, four user
   passwords, the client names and `xana-operator`'s redirect URIs),
   `helm/environment/default.yaml` (the local redirect URIs of `xana-operator`), `helm/README.md`, the chart's unit tests (`test/bats-unit`), the Keycloak
