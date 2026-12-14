@@ -727,3 +727,14 @@ THEME="${ROOT}/Keycloak/themes/theme/xana/login"
     [ "${status}" -ne 0 ]
 }
 
+
+@test "a failed sign-in doesn't read as an unknown user, on the login themes fusion and xana" {
+    # "Invalid user" sounds like "this user doesn't exist" for a wrong password too; Keycloak's own
+    # wording, which the theme xana inherits from base, names both
+    fusion="${ROOT}/Keycloak/themes/theme/fusion/login/messages/messages_en.properties"
+    [ "$(grep -E '^invalidUserMessage=' "${fusion}")" = 'invalidUserMessage=Invalid username or password.' ]
+    run grep -E '^invalidUserMessage=' "${THEME}/messages/messages_en.properties"
+    [ "${status}" -ne 0 ]
+    run grep -rE '=Invalid user$' "${ROOT}/Keycloak/themes/theme/fusion/login" "${THEME}"
+    [ "${status}" -ne 0 ]
+}
