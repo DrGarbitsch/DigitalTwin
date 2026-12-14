@@ -422,6 +422,10 @@ keycloak:
     client: {{ .StateValues | get "keycloak.xanaOperator.client" "xana-operator" }}
     redirectUris: {{ .StateValues | get "keycloak.xanaOperator.redirectUris" (list) | toJson }}
     postLogoutRedirectUris: {{ .StateValues | get "keycloak.xanaOperator.postLogoutRedirectUris" (list) | toJson }}
+    # The login theme of the client's sign-in pages (client attribute login_theme):
+    # xana looks like XANA (Keycloak/themes/theme/xana); empty: the realm's fusion.
+    # Every other client keeps the realm's theme.
+    loginTheme: {{ .StateValues | get "keycloak.xanaOperator.loginTheme" "xana" | quote }}
   # A user for each operator role (factory-admin, factory-reader, kms-deployer-user),
   # each with a generated permanent password in its Secret credential-iff-<username>.
   defaultUsers:

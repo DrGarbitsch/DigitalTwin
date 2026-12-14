@@ -30,7 +30,9 @@ metadata:
   annotations:
     "helm.sh/hook": post-upgrade
     "helm.sh/hook-weight": "10"
-    "helm.sh/hook-delete-policy": before-hook-creation,hook-succeeded
+    # kept after a successful run, so that its log (which user it added, which
+    # existed) can be read until the next upgrade replaces it
+    "helm.sh/hook-delete-policy": before-hook-creation
 spec:
   backoffLimit: 3
   template:
@@ -145,14 +147,23 @@ spec:
           }
           default_user() {  # default_user <username> <first name> <last name> <password> <temporary>
             if [ -n "$(user_id "$1")" ]; then
-              echo "user $1: present, its password left as it is"
+              # the admin API cannot check a password, and a test sign-in would count as a
+              # failed one: the Secret's password applies only if the chart created the user
+              # with it and nobody changed it since (helm/README.md, Default users)
+              echo "user $1: exists, password not changed; the password in Secret credential-iff-$1 may not apply to it"
             else
-              if [ "$5" = true ]; then actions='["UPDATE_PASSWORD"]'; else actions='[]'; fi
+              if [ "$5" = true ]; then
+                actions='["UPDATE_PASSWORD"]'
+                note=' (one-time: Keycloak asks for a new one at the first sign-in)'
+              else
+                actions='[]'
+                note=''
+              fi
               # created with its password in one call, so a retry never finds it without one
               kc create users -r "${REALM}" -s "username=$1" -s enabled=true -s "firstName=$2" -s "lastName=$3" \
                 -s "email=$1@example.com" -s emailVerified=true -s "requiredActions=${actions}" \
                 -s "credentials=[{\"type\":\"password\",\"value\":\"$4\",\"temporary\":$5}]" > /dev/null
-              echo "user $1: added (password temporary: $5)"
+              echo "user $1: added with the password of Secret credential-iff-$1${note}"
             fi
           }
           {{- range $u := $defaultUsers }}
@@ -218,8 +229,9 @@ spec:
             -s 'attributes."pkce.code.challenge.method"=S256' \
             -s {{ printf "attributes.\"post.logout.redirect.uris\"=%s" (join "##" $op.postLogoutRedirectUris) | squote }} \
             -s 'attributes."oauth2.device.authorization.grant.enabled"=false' \
-            -s 'attributes."oidc.ciba.grant.enabled"=false'
-          echo "client ${OPERATOR_ID}: flows, PKCE S256, redirect URIs and role scope set to the configured values"
+            -s 'attributes."oidc.ciba.grant.enabled"=false' \
+            -s {{ printf "attributes.login_theme=%s" $op.loginTheme | squote }}
+          echo "client ${OPERATOR_ID}: flows, PKCE S256, redirect URIs, role scope and login theme set to the configured values"
           # no offline tokens: offline_access is neither a default nor an optional scope
           offline=$(kc get client-scopes -r "${REALM}" --fields id,name --format csv --noquotes | grep ',offline_access$' | cut -d, -f1)
           if [ -n "${offline}" ]; then

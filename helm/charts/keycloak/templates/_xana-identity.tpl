@@ -77,7 +77,9 @@ have today, without offline_access, so that its refresh tokens are never offline
 
 {{/*
 xana-operator's security settings, set by the import and on every run of the
-Job: flows, PKCE, redirect URIs, role scope. Never its secret.
+Job: flows, PKCE, redirect URIs, role scope, and its login theme (the XANA look
+of the sign-in pages, only for this client; empty: the realm's theme). Never its
+secret.
 */}}
 {{- define "keycloak.xanaOperatorSettings" -}}
 {{- $op := .Values.keycloak.xanaOperator -}}
@@ -87,5 +89,6 @@ Job: flows, PKCE, redirect URIs, role scope. Never its secret.
       "attributes" (dict "pkce.code.challenge.method" "S256"
         "post.logout.redirect.uris" (join "##" $op.postLogoutRedirectUris)
         "oauth2.device.authorization.grant.enabled" "false"
-        "oidc.ciba.grant.enabled" "false")) -}}
+        "oidc.ciba.grant.enabled" "false"
+        "login_theme" $op.loginTheme)) -}}
 {{- end -}}
