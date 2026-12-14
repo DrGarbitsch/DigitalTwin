@@ -113,6 +113,49 @@ for example `credential-iff-factory-reader`; for `realm_user` see step 3 above. 
 these users has a first and last name and the e-mail address `<user>@example.com`
 (verified), so Keycloak asks for nothing else at the sign-in.
 
+**When a Secret's password does not apply.** The upgrade never changes the password of a
+user that exists. So the password in `credential-iff-<user>` works only if the realm
+import or the upgrade Job created the user with it and nobody changed it since. It does
+not work for a user that existed before the chart created it (for example a
+`factory-admin` made by hand on an older platform), nor after an administrator or the
+user changed the password. The Job `keycloak-xana-identity` logs one line per user; it
+stays after a successful upgrade until the next one, so read its log with
+
+```
+kubectl -n iff logs job/keycloak-xana-identity | grep '^user '
+```
+
+* `user factory-admin: added with the password of Secret credential-iff-factory-admin`:
+  this run created the user with the Secret's password (for `tenant-admin` with
+  `(one-time: …)`).
+* `user factory-admin: exists, password not changed; the password in Secret credential-iff-factory-admin may not apply to it`:
+  the user existed. On the upgrade that first brought the default users, this line
+  means the user is older than its Secret and the Secret's password does not apply; on
+  later upgrades it appears for every user, since the Job cannot check a password
+  without a sign-in.
+
+To make the Secret's password apply to such a user:
+
+* with `kcadm.sh` in the Keycloak pod, here for `factory-admin` (a permanent password;
+  for `tenant-admin` see the reset below):
+
+  ```
+  ADMIN_USER=$(kubectl -n iff get secret/keycloak-initial-admin -o jsonpath='{.data.username}' | base64 -d)
+  ADMIN_PASSWORD=$(kubectl -n iff get secret/keycloak-initial-admin -o jsonpath='{.data.password}' | base64 -d)
+  USER_PASSWORD=$(kubectl -n iff get secret/credential-iff-factory-admin -o jsonpath='{.data.password}' | base64 -d)
+  kubectl -n iff exec keycloak-0 -- sh -c '
+    kc() { /opt/keycloak/bin/kcadm.sh "$@" --config /tmp/kcadm.config; }
+    kc config credentials --server http://localhost:8080/auth --realm master --user "$1" --password "$2" &&
+    kc set-password -r iff --username factory-admin --new-password "$3"
+    rm -f /tmp/kcadm.config' sh "${ADMIN_USER}" "${ADMIN_PASSWORD}" "${USER_PASSWORD}"
+  ```
+
+* or in the admin console (step 1), realm `iff`: *Users* → the user → *Credentials* →
+  *Reset password*, paste the Secret's password (read as above), *Temporary* off;
+* or delete the user (*Users* → the user → *Delete*): the next upgrade creates it with
+  the Secret's password and its roles. Its other roles, its sessions and anything that
+  refers to its id are lost, so prefer setting the password.
+
 **Turning them off.** Set `keycloak.defaultUsers.enabled: false` (the three operator
 users) or `keycloak.tenantAdmin.enabled: false` (`tenant-admin`) in the state values.
 Then neither the realm import nor the upgrade creates them and their Secrets are not
@@ -227,9 +270,32 @@ keycloak:
       - https://xana.example.com/
 ```
 
-The upgrade sets the client's flows, PKCE, redirect URIs, role scope and scopes to these
-values on every run, also over a change in the admin console; it never changes its
-secret.
+The upgrade sets the client's flows, PKCE, redirect URIs, role scope, scopes and login
+theme to these values on every run, also over a change in the admin console; it never
+changes its secret.
+
+**`xana-operator`'s login theme.** An operator who signs in to XANA sees Keycloak's
+pages in the login theme `xana` (`Keycloak/themes/theme/xana`, built into the platform's
+Keycloak image): XANA's colours, mark and wordmark, light or dark by the browser's
+setting, the title "Sign in to XANA", and on the page for a temporary password "Set
+your own password to continue to XANA". It covers every page of a sign-in through the
+client: the sign-in form, the new-password page, the error, information and
+expired-sign-in pages and the sign-out confirmation; it shows no "forgot password" or
+"register" link, since the realm allows neither, and loads nothing from outside
+Keycloak. Only `xana-operator` has it, through its client attribute `login_theme`; the
+realm's theme stays `fusion`, so Keycloak's consoles, Alerta and every other client look
+as before. The value is `keycloak.xanaOperator.loginTheme` (default `xana`):
+
+```yaml
+keycloak:
+  xanaOperator:
+    loginTheme: ""        # off: the realm's theme fusion
+    # loginTheme: keycloak  # or another login theme of the Keycloak image
+```
+
+The next upgrade sets it (also over a change in the admin console, *Clients* →
+`xana-operator` → *Login settings* → *Login theme*). To look at the pages, see
+`Keycloak/xana-theme-screenshots.mjs`.
 
 **Rotating a client secret:** in Keycloak, *Clients* → the client → *Credentials* →
 *Regenerate*; write the new secret to the client's Secret, for example
@@ -276,6 +342,10 @@ no brute-force protection, so after the upgrade:
   and after 24 hours: Keycloak's account and admin consoles, Alerta's sign-in, and
   XANA's operators if XANA signs them in there. Alerta keeps its own token after the
   sign-in, so a signed-in Alerta user is asked again only at the next sign-in.
+* A default user or `tenant-admin` that existed before the upgrade keeps its password,
+  so the password in its Secret may not work: see *When a Secret's password does not
+  apply* in [Default users](#default-users), and the Job's log
+  (`kubectl -n iff logs job/keycloak-xana-identity`).
 * Not affected: devices, whose refresh tokens are offline tokens (the client `device` has
   the default scope `offline_access`; NgsildAgent uses the password only once, at
   onboarding, and refreshes from then on); refresh tokens of the other clients with
