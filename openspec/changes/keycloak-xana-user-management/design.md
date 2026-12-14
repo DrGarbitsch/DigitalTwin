@@ -619,6 +619,9 @@ look shows through on every page the CSS misses).
 
 ## Risks / Trade-offs
 
+- [No platform token carries `sub` on a realm imported before Keycloak 25] → the realm lacks
+  Keycloak 25's client scope `basic`; this change gives only `xana-operator` its own mapper
+  `sub` (requirement "Operator tokens name the user by id"); the realm-wide fix is #1409.
 - [The `production` and `oep` environments don't render on `main`] → a gap older than this
   change (#1398: no `fuseki` section in `production.yaml`, no `namespace` in `oep.yaml`); this
   change's values have defaults or are set in `default.yaml` only, and its chart tests render the
