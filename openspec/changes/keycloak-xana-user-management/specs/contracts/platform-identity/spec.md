@@ -345,15 +345,24 @@ An access token of the operator client SHALL carry, for the signed-in user, the 
 read from an operator's token today: the user's `Factory-Admin`, `Factory-Reader` and
 `Subscriber` on `scorpio` and `Factory-Admin` and `Factory-Reader` on `fuseki`, the realm
 roles `Tenant-Admin` and `kms-admin`, the audience `mqtt-broker`, the PostgREST claim
-`role`, the IFRIC claims where the platform sets them, the user's name and e-mail, and the
-user's id as `sub`, through a mapper of the client itself, since Keycloak 25 adds `sub` only
-through its client scope `basic`, which a realm imported before Keycloak 25 lacks.
+`role`, the IFRIC claims where the platform sets them, and the user's name and e-mail.
 It SHALL carry no other role of the user.
 
 #### Scenario: An operator's token carries the operator's roles
 
 - **WHEN** `factory-admin` signs in through the operator client
 - **THEN** the access token carries `Factory-Admin` among its `scorpio` and `fuseki` roles, `mqtt-broker` in its `aud`, the claim `role`, and the user's `preferred_username` and e-mail, and neither `offline_access` nor a role of `realm-management`
+
+#### Scenario: The broker accepts an operator's token
+
+- **WHEN** `factory-reader` signs in through the operator client and reads an entity from the broker with the access token
+- **THEN** the broker answers with the entity
+
+### Requirement: Operator tokens name the user by id
+
+An access token of the operator client SHALL carry the user's id as `sub`, through a mapper
+of the client itself: Keycloak 25 adds `sub` only through its client scope `basic`, which a
+realm imported before Keycloak 25 lacks.
 
 #### Scenario: An operator's token names the user by id
 
@@ -364,11 +373,6 @@ It SHALL carry no other role of the user.
 
 - **WHEN** the chart is upgraded on a platform whose operator client has no mapper `sub`
 - **THEN** afterwards an operator's access token carries `sub`, the user's id
-
-#### Scenario: The broker accepts an operator's token
-
-- **WHEN** `factory-reader` signs in through the operator client and reads an entity from the broker with the access token
-- **THEN** the broker answers with the entity
 
 ### Requirement: Operator sessions are never offline
 
