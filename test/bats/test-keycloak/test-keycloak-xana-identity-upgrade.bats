@@ -153,7 +153,7 @@ operator_state() {  # xana-operator's security settings, scopes, role scope and 
     jq -n \
         --argjson client "$(api GET "/clients/${uuid}" | jq -c '{publicClient, standardFlowEnabled, implicitFlowEnabled,
             directAccessGrantsEnabled, serviceAccountsEnabled, fullScopeAllowed, redirectUris,
-            pkce: .attributes["pkce.code.challenge.method"]}')" \
+            pkce: .attributes["pkce.code.challenge.method"], loginTheme: .attributes.login_theme}')" \
         --argjson defaultScopes "$(api GET "/clients/${uuid}/default-client-scopes" | jq -c 'map(.name) | sort')" \
         --argjson optionalScopes "$(api GET "/clients/${uuid}/optional-client-scopes" | jq -c 'map(.name) | sort')" \
         --argjson realmScope "$(api GET "/clients/${uuid}/scope-mappings/realm" | jq -c 'map(.name) | sort')" \
@@ -176,18 +176,20 @@ weaken_operator() {  # what a careless administrator might do to xana-operator
     local uuid offline
     uuid=$(operator_uuid)
     api PUT "/clients/${uuid}" "$(api GET "/clients/${uuid}" | jq -c '.directAccessGrantsEnabled = true
-        | .fullScopeAllowed = true | .redirectUris = ["*"] | .attributes["pkce.code.challenge.method"] = ""')"
+        | .fullScopeAllowed = true | .redirectUris = ["*"] | .attributes["pkce.code.challenge.method"] = ""
+        | .attributes.login_theme = "keycloak"')"
     offline=$(api GET /client-scopes | jq -r '.[] | select(.name == "offline_access") | .id')
     api PUT "/clients/${uuid}/default-client-scopes/${offline}"
 }
 
-run_hook_job() {  # runs the release's hook Job once, under another name, and waits for it
+run_hook_job() {  # run_hook_job <log file>: runs the release's hook Job once, under another name, waits for it and keeps its log
     kubectl -n "${NAMESPACE}" delete job "${TEST_JOB}" --ignore-not-found --wait
     helm -n "${NAMESPACE}" get hooks "${RELEASE}" \
         | yq "select(.kind == \"Job\" and .metadata.name == \"${JOB}\")
               | .metadata.name = \"${TEST_JOB}\" | del(.metadata.annotations)" \
         | kubectl -n "${NAMESPACE}" apply -f -
     kubectl -n "${NAMESPACE}" wait --for=condition=complete "job/${TEST_JOB}" --timeout=300s
+    kubectl -n "${NAMESPACE}" logs "job/${TEST_JOB}" > "$1"
 }
 
 state() {  # what the Job is responsible for, comparable between runs
@@ -233,7 +235,7 @@ setup_file() {
     set_old_security
     security > "${BATS_FILE_TMPDIR}/security-old"
 
-    run_hook_job
+    run_hook_job "${BATS_FILE_TMPDIR}/log-first"
     TOKEN=$(admin_token)
     state > "${BATS_FILE_TMPDIR}/first"
     users_state "${BATS_FILE_TMPDIR}" first
@@ -258,7 +260,7 @@ setup_file() {
     jq --arg d "${DESCRIPTION}" '(.roles[] | select(.name == "kms-admin")).description = $d
         | .realmUser = (.realmUser + ["Tenant-Admin"] | unique)' \
         "${BATS_FILE_TMPDIR}/first" > "${BATS_FILE_TMPDIR}/expected"
-    run_hook_job
+    run_hook_job "${BATS_FILE_TMPDIR}/log-second"
     TOKEN=$(admin_token)
     state > "${BATS_FILE_TMPDIR}/second"
     users_state "${BATS_FILE_TMPDIR}" second
@@ -267,13 +269,13 @@ setup_file() {
     operator_state > "${BATS_FILE_TMPDIR}/operator-second"
     # a platform installed with the earlier xana: the client exists, scorpio has no Subscriber
     delete_subscriber_role
-    run_hook_job
+    run_hook_job "${BATS_FILE_TMPDIR}/log-third"
     TOKEN=$(admin_token)
     state > "${BATS_FILE_TMPDIR}/third"
     # a platform installed with the earlier xana: the client exists without the MQTT audience
     delete_xana_audience
     state > "${BATS_FILE_TMPDIR}/without-audience"
-    run_hook_job
+    run_hook_job "${BATS_FILE_TMPDIR}/log-fourth"
     TOKEN=$(admin_token)
     state > "${BATS_FILE_TMPDIR}/fourth"
 }
@@ -433,7 +435,7 @@ setup() {
 @test "the Job adds xana-operator with its security settings, role scope and the secret of its Secret" {
     f="${BATS_FILE_TMPDIR}/operator-first"
     jq -c .client "${f}" > "${BATS_TEST_TMPDIR}/client"
-    same "${BATS_TEST_TMPDIR}/client" "{\"publicClient\":false,\"standardFlowEnabled\":true,\"implicitFlowEnabled\":false,\"directAccessGrantsEnabled\":false,\"serviceAccountsEnabled\":false,\"fullScopeAllowed\":false,\"redirectUris\":[\"${REDIRECT_URI}\"],\"pkce\":\"S256\"}"
+    same "${BATS_TEST_TMPDIR}/client" "{\"publicClient\":false,\"standardFlowEnabled\":true,\"implicitFlowEnabled\":false,\"directAccessGrantsEnabled\":false,\"serviceAccountsEnabled\":false,\"fullScopeAllowed\":false,\"redirectUris\":[\"${REDIRECT_URI}\"],\"pkce\":\"S256\",\"loginTheme\":\"xana\"}"
     run jq -e '(.defaultScopes + .optionalScopes) | index("offline_access")' "${f}"
     [ "${status}" -ne 0 ]
     jq -e '.defaultScopes | index("roles") and index("profile") and index("email") and index("pgrest_role")' "${f}" > /dev/null
@@ -443,8 +445,29 @@ setup() {
 }
 
 @test "a second run puts a weakened xana-operator back and keeps its secret" {
-    # the weakening took effect
-    jq -e '.client.directAccessGrantsEnabled and (.defaultScopes | index("offline_access"))' \
+    # the weakening took effect, also of the login theme
+    jq -e '.client.directAccessGrantsEnabled and (.defaultScopes | index("offline_access"))
+           and .client.loginTheme == "keycloak"' \
         "${BATS_FILE_TMPDIR}/operator-weakened" > /dev/null
     [ "$(jq -S . "${BATS_FILE_TMPDIR}/operator-second")" = "$(jq -S . "${BATS_FILE_TMPDIR}/operator-first")" ]
 }
+
+@test "the Job's log names each user it adds with the Secret its password comes from" {
+    for u in factory-admin factory-reader kms-deployer-user; do
+        grep -qx "user ${u}: added with the password of Secret credential-iff-${u}" "${BATS_FILE_TMPDIR}/log-first"
+    done
+    grep -qx "user tenant-admin: added with the password of Secret credential-iff-tenant-admin (one-time: Keycloak asks for a new one at the first sign-in)" \
+        "${BATS_FILE_TMPDIR}/log-first"
+    grep -qx "user factory-reader: holds its roles" "${BATS_FILE_TMPDIR}/log-first"
+}
+
+@test "the Job's log says that the Secret's password may not apply to a user that exists" {
+    # factory-reader's password was changed by hand before the second run
+    grep -qx "user factory-reader: exists, password not changed; the password in Secret credential-iff-factory-reader may not apply to it" \
+        "${BATS_FILE_TMPDIR}/log-second"
+    run grep -q "user factory-reader: added" "${BATS_FILE_TMPDIR}/log-second"
+    [ "${status}" -ne 0 ]
+    # the changed password is the one that works
+    [ "$(cat "${BATS_FILE_TMPDIR}/grant-factory-reader-second")" = ok ]
+}
+

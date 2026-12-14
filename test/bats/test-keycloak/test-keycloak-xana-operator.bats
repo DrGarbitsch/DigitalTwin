@@ -230,10 +230,13 @@ setup() {
         "${KEYCLOAK_URL}/admin/realms/${REALM}/users/${id}/role-mappings/realm" -d "[$(admin_get "${token}" /roles/Tenant-Admin)]"
 
     location=$(sign_in "${TEST_USER}" "${TEMP_PASSWORD}")
-    # the required action UPDATE_PASSWORD: Keycloak's update-password page, not XANA
+    # the required action UPDATE_PASSWORD: Keycloak's update-password page, not XANA,
+    # in the theme xana
     run get "${location}"
     [ "${output%% *}" = 200 ]
     grep -q 'name="password-new"' "${PAGE}"
+    grep -qF 'data-login-theme="xana"' "${PAGE}"
+    grep -qF 'Set your own password to continue to XANA' "${PAGE}"
     run post_form "$(form_action kc-passwd-update-form)" \
         --data-urlencode "password-new=${NEW_PASSWORD}" --data-urlencode "password-confirm=${NEW_PASSWORD}"
     [ "${output%% *}" = 302 ]
@@ -253,6 +256,36 @@ setup() {
         = '{"publicClient":false,"standardFlowEnabled":true,"implicitFlowEnabled":false,"directAccessGrantsEnabled":false,"serviceAccountsEnabled":false,"fullScopeAllowed":false}' ]
     [ "$(jq -r '.attributes["pkce.code.challenge.method"]' <<<"${c}")" = S256 ]
     [ "$(jq -c .redirectUris <<<"${c}")" = "[\"${REDIRECT_URI}\"]" ]
+}
+
+@test "an operator's sign-in page is the theme xana's" {
+    run get "$(auth_url)"
+    [ "${output%% *}" = 200 ]
+    grep -qF 'data-login-theme="xana"' "${PAGE}"
+    grep -qE '/resources/[^"]+/login/xana/css/xana\.css' "${PAGE}"
+    grep -qF '<title>Sign in to XANA</title>' "${PAGE}"
+    grep -q 'id="kc-form-login"' "${PAGE}"
+    run grep -q '/login/fusion/' "${PAGE}"
+    [ "${status}" -ne 0 ]
+    # nothing from outside Keycloak
+    run grep -oE '(href|src)="https?://[^"]+"' "${PAGE}"
+    [ "${status}" -ne 0 ]
+}
+
+@test "another client's sign-in page keeps the realm's theme fusion" {
+    local account="${KEYCLOAK_URL}/realms/${REALM}/account/"
+    run get "${KEYCLOAK_URL}/realms/${REALM}/protocol/openid-connect/auth?client_id=account-console&response_type=code&scope=openid&state=theme-test&redirect_uri=$(uri "${account}")&code_challenge=${CODE_CHALLENGE}&code_challenge_method=S256"
+    [ "${output%% *}" = 200 ]
+    grep -q 'id="kc-form-login"' "${PAGE}"
+    grep -q '/login/fusion/' "${PAGE}"
+    run grep -qE 'data-login-theme="xana"|/login/xana/' "${PAGE}"
+    [ "${status}" -ne 0 ]
+}
+
+@test "xana-operator has the login theme xana, and the realm keeps fusion" {
+    token=$(admin_token)
+    [ "$(admin_get "${token}" "/clients/$(operator_uuid "${token}")" | jq -r .attributes.login_theme)" = xana ]
+    [ "$(admin_get "${token}" "" | jq -r .loginTheme)" = fusion ]
 }
 
 @test "xana-operator has offline_access neither as a default nor as an optional scope" {

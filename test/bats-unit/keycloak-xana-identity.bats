@@ -57,6 +57,8 @@ keycloak:
     enabled: false
   tenantAdmin:
     enabled: false
+  xanaOperator:
+    loginTheme: keycloak
 EOF_VALUES
         # an environment's own redirect URIs of xana-operator; the state values file
         # cannot override those of the local environment file, so they are set here
@@ -248,7 +250,9 @@ job_file() {
     j=$(job)
     [ -n "${j}" ]
     [ "$(jq -r '.metadata.annotations["helm.sh/hook"]' <<<"${j}")" = post-upgrade ]
-    [ "$(jq -r '.metadata.annotations["helm.sh/hook-delete-policy"]' <<<"${j}")" = before-hook-creation,hook-succeeded ]
+    # kept after a successful run, so that `kubectl logs job/keycloak-xana-identity` shows
+    # the last run's lines until the next upgrade replaces the Job
+    [ "$(jq -r '.metadata.annotations["helm.sh/hook-delete-policy"]' <<<"${j}")" = before-hook-creation ]
 }
 
 @test "the Job's only credentials are the initial admin, the three client Secrets and the users' Secrets" {
@@ -466,9 +470,33 @@ user_roles() {  # user_roles <username>: its realm and client roles in the impor
     run grep -q 'set-password\|reset-password' <<<"${s}"
     [ "${status}" -ne 0 ]
     body=$(sed -n '/^ *default_user() {/,/^ *}/p' <<<"${s}")
-    grep -q 'present, its password left as it is' <<<"${body}"
+    grep -qF 'exists, password not changed' <<<"${body}"
     grep -q 'kc create users' <<<"${body}"
     grep -q 'requiredActions' <<<"${body}"
+}
+
+@test "the Job logs whether it added a default user with its Secret's password or found it existing" {
+    [ -n "$(job)" ]
+    s=$(script)
+    body=$(sed -n '/^ *default_user() {/,/^ *}/p' <<<"${s}")
+    # shellcheck disable=SC2016  # the Job's script is matched literally, not expanded
+    grep -qF 'echo "user $1: exists, password not changed; the password in Secret credential-iff-$1 may not apply to it"' <<<"${body}"
+    # shellcheck disable=SC2016
+    grep -qF 'echo "user $1: added with the password of Secret credential-iff-$1${note}"' <<<"${body}"
+    grep -qF "note=' (one-time: Keycloak asks for a new one at the first sign-in)'" <<<"${body}"
+    # the old lines are gone, the roles line stays
+    run grep -qE 'present, its password left as it is|added \(password temporary' <<<"${s}"
+    [ "${status}" -ne 0 ]
+    for u in factory-admin factory-reader kms-deployer-user tenant-admin; do
+        grep -qx " *echo \"user ${u}: holds its roles\"" <<<"${s}"
+    done
+    # the Secret named in the log is the one the password comes from
+    for u in factory-admin factory-reader kms-deployer-user tenant-admin; do
+        var=PASSWORD_$(tr 'a-z-' 'A-Z_' <<<"${u}")
+        grep -qE "^ *default_user ${u} .*\"\\\$\{${var}\}\"" <<<"${s}"
+        [ "$(jq -r --arg v "${var}" '.spec.template.spec.containers[0].env[] | select(.name == $v) | .valueFrom.secretKeyRef.name' <<<"$(job)")" \
+            = "credential-iff-${u}" ]
+    done
 }
 
 @test "turned on, the Job has a part for each default user (the negative test above is not vacuous)" {
@@ -627,3 +655,75 @@ OPERATOR_SCOPE='{"realm":["Tenant-Admin","kms-admin"],"scorpio":["Factory-Admin"
         grep -qE "^ *add_mapper \"\\\$\{id\}\" \"\\\$\{OPERATOR_ID\}\" ${m} <<" <<<"${s}"
     done
 }
+
+# ---------------------------------------------------------------------------
+# XANA's login theme for xana-operator (contracts/platform-identity)
+# ---------------------------------------------------------------------------
+
+THEME="${ROOT}/Keycloak/themes/theme/xana/login"
+
+@test "the realm keeps the login theme fusion, and only xana-operator has login_theme xana" {
+    [ "$(realm .loginTheme)" = '"fusion"' ]
+    [ "$(jq -r '.attributes.login_theme' <<<"$(client xana-operator)")" = xana ]
+    [ "$(realm '[.clients[] | select(.attributes.login_theme? != null) | .clientId]')" = '["xana-operator"]' ]
+}
+
+@test "an installation's own login theme of xana-operator reaches the import and the Job" {
+    grep -qF '.StateValues | get "keycloak.xanaOperator.loginTheme" "xana"' "${ROOT}/helm/values.yaml.gotmpl"
+    c=$(jq -c '.clients[] | select(.clientId == "xana-operator")' "${BATS_FILE_TMPDIR}/custom-realm.json")
+    [ "$(jq -r .attributes.login_theme <<<"${c}")" = keycloak ]
+    [ "$(jq -r .loginTheme "${BATS_FILE_TMPDIR}/custom-realm.json")" = fusion ]
+    body=$(operator_job_settings "$(jq -r '.spec.template.spec.containers[0].args | join("\n")' "${BATS_FILE_TMPDIR}/custom-job.json")")
+    [ "$(jq -r .attributes.login_theme <<<"${body}")" = keycloak ]
+}
+
+@test "the Job sets xana-operator's login theme on every run" {
+    [ -n "$(job)" ]
+    body=$(operator_job_settings "$(script)")
+    [ "$(jq -r .attributes.login_theme <<<"${body}")" = xana ]
+}
+
+@test "the Keycloak image packs the login theme xana with parent base" {
+    # the Dockerfile packs the whole themes directory into the providers' jar
+    grep -qE '^COPY .*themes /themes$' "${ROOT}/Keycloak/Dockerfile"
+    grep -qE 'zip -r [^ ]+\.jar theme META-INF' "${ROOT}/Keycloak/Dockerfile"
+    jq -e '.themes[] | select(.name == "xana") | .types | index("login")' "${ROOT}/Keycloak/themes/META-INF/keycloak-themes.json" > /dev/null
+    jq -e '.themes[] | select(.name == "fusion") | .types | index("login")' "${ROOT}/Keycloak/themes/META-INF/keycloak-themes.json" > /dev/null
+    [ "$(grep -E '^parent=' "${THEME}/theme.properties")" = parent=base ]
+    grep -qx 'styles=css/xana.css' "${THEME}/theme.properties"
+    # no PatternFly: the class mappings name the theme's own classes
+    run grep -E '^stylesCommon=.+' "${THEME}/theme.properties"
+    [ "${status}" -ne 0 ]
+    for f in template.ftl messages/messages_en.properties resources/css/xana.css; do
+        [ -s "${THEME}/${f}" ]
+    done
+}
+
+@test "the theme xana says Sign in to XANA and asks for an own password to continue to XANA" {
+    m="${THEME}/messages/messages_en.properties"
+    grep -qx 'loginAccountTitle=Sign in to XANA' "${m}"
+    grep -qx 'loginTitle=Sign in to XANA' "${m}"
+    grep -qx 'updatePasswordMessage=Set your own password to continue to XANA.' "${m}"
+    # the template carries a marker the end-to-end tests look for
+    grep -qF 'data-login-theme="xana"' "${THEME}/template.ftl"
+}
+
+@test "the theme xana loads nothing from outside Keycloak, and every image it names is in the theme" {
+    [ -s "${THEME}/template.ftl" ]
+    [ -s "${THEME}/resources/css/xana.css" ]
+    # no absolute URL in a link, script, image or style (the licence headers' URLs are comments)
+    run grep -nE '(href|src)="(https?:)?//|url\((["'"'"'])?(https?:)?//|@import' \
+        "${THEME}/template.ftl" "${THEME}/resources/css/xana.css"
+    [ "${status}" -ne 0 ]
+    run grep -nE '@font-face' "${THEME}/resources/css/xana.css"
+    [ "${status}" -ne 0 ]
+    imgs=$(grep -ohE 'img/[A-Za-z0-9._-]+' "${THEME}/template.ftl" "${THEME}/resources/css/xana.css" | sort -u)
+    [ -n "${imgs}" ]
+    for img in ${imgs}; do
+        [ -s "${THEME}/resources/${img}" ]
+    done
+    # the template offers no password-reset or registration link of its own
+    run grep -nE 'loginResetCredentialsUrl|registrationUrl' "${THEME}/template.ftl"
+    [ "${status}" -ne 0 ]
+}
+
