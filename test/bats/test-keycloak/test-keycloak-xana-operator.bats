@@ -309,6 +309,8 @@ setup() {
     [ "$(jq -r .preferred_username <<<"${c}")" = factory-admin ]
     [ "$(jq -r .email <<<"${c}")" = factory-admin@example.com ]
     [ "$(jq -r .azp <<<"${c}")" = "$(secret_value "${OPERATOR_SECRET}" CLIENT_ID)" ]
+    # the user's id, which XANA names the operator by (also without the client scope basic)
+    [ "$(jq -r '.sub // empty' <<<"${c}")" = "$(user_id "$(admin_token)" factory-admin)" ]
     # only the platform's roles: no offline_access, no realm-management
     run jq -e '.realm_access.roles // [] | index("offline_access")' <<<"${c}"
     [ "${status}" -ne 0 ]

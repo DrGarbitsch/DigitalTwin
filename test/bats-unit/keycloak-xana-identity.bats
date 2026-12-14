@@ -577,11 +577,19 @@ OPERATOR_SCOPE='{"realm":["Tenant-Admin","kms-admin"],"scorpio":["Factory-Admin"
 }
 
 @test "xana-operator's tokens carry scorpio's mappers: the mqtt-broker audience and the IFRIC claims" {
-    mappers() {  # mappers <clientId>: its mappers without ids, sorted by name
-        jq -c '[.protocolMappers[]? | del(.id)] | sort_by(.name)' <<<"$(client "$1")"
+    mappers() {  # mappers <clientId>: its mappers without ids, sorted by name; sub is xana-operator's own
+        jq -c '[.protocolMappers[]? | del(.id) | select(.name != "sub")] | sort_by(.name)' <<<"$(client "$1")"
     }
     [ "$(jq -c '[.[].name]' <<<"$(mappers xana-operator)")" = '["ifric_company_id","ifric_factory_id","mqtt-broker-audience"]' ]
     [ "$(mappers xana-operator)" = "$(mappers scorpio)" ]
+}
+
+@test "xana-operator's access tokens name the user by sub, without the client scope basic" {
+    # Keycloak 25 adds sub only through its client scope basic, which a realm imported
+    # before Keycloak 25 lacks; XANA names the operator by it
+    m=$(jq -c '.protocolMappers[] | select(.name == "sub") | del(.id)' <<<"$(client xana-operator)")
+    [ "$(jq -r .protocolMapper <<<"${m}")" = oidc-sub-mapper ]
+    [ "$(jq -r '.config["access.token.claim"]' <<<"${m}")" = true ]
 }
 
 @test "xana-operator's tokens may carry exactly the platform's roles, not offline_access" {
@@ -651,7 +659,7 @@ OPERATOR_SCOPE='{"realm":["Tenant-Admin","kms-admin"],"scorpio":["Factory-Admin"
 @test "the Job adds xana-operator's mappers by name" {
     [ -n "$(job)" ]
     s=$(script)
-    for m in mqtt-broker-audience ifric_company_id ifric_factory_id; do
+    for m in mqtt-broker-audience sub ifric_company_id ifric_factory_id; do
         grep -qE "^ *add_mapper \"\\\$\{id\}\" \"\\\$\{OPERATOR_ID\}\" ${m} <<" <<<"${s}"
     done
 }

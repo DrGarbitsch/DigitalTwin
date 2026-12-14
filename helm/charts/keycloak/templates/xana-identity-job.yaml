@@ -277,6 +277,10 @@ spec:
           {"name": "mqtt-broker-audience", "protocol": "openid-connect", "protocolMapper": "oidc-audience-mapper",
            "config": {"included.client.audience": "${MQTT_BROKER}", "access.token.claim": "true", "id.token.claim": "false"}}
           EOF_MAPPER
+          add_mapper "${id}" "${OPERATOR_ID}" sub <<'EOF_MAPPER'
+          {"name": "sub", "protocol": "openid-connect", "protocolMapper": "oidc-sub-mapper",
+           "config": {"access.token.claim": "true", "introspection.token.claim": "true"}}
+          EOF_MAPPER
           {{- range $name := list "ifric_company_id" "ifric_factory_id" }}
           {{- $value := ternary $.Values.keycloak.ifric.companyId $.Values.keycloak.ifric.factoryId (eq $name "ifric_company_id") }}
           {{- if $value }}

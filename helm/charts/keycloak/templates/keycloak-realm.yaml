@@ -726,6 +726,15 @@ spec:
             included.client.audience: {{ .Values.keycloak.oisp.mqttBroker.client }}
             access.token.claim: "true"
             id.token.claim: "false"
+        # the user's id as "sub": Keycloak 25 adds it only through its client scope
+        # basic, which a realm imported before Keycloak 25 doesn't have; XANA names
+        # the operator by it (the record of user management, "not the caller")
+        - name: sub
+          protocol: openid-connect
+          protocolMapper: oidc-sub-mapper
+          config:
+            access.token.claim: "true"
+            introspection.token.claim: "true"
         {{- range $name := list "ifric_company_id" "ifric_factory_id" }}
         {{- $value := ternary $.Values.keycloak.ifric.companyId $.Values.keycloak.ifric.factoryId (eq $name "ifric_company_id") }}
         {{- if $value }}
