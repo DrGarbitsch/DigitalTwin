@@ -17,6 +17,9 @@ hand or is missing.
 
 ## What Changes
 
+- The local setup (`test/setup-local-ingress.sh`) resolves `xana.local`, the redirect URI of XANA's
+  operator client on a local platform, and `fuseki.local` in the cluster's DNS and in `/etc/hosts`, and
+  replaces its hosts line on a second run instead of adding another.
 - The Keycloak chart creates the roles a platform's operators get, by default, on a new
   realm (realm import) and on an existing one (post-upgrade Job):
   - `Factory-Admin` and `Factory-Reader`, client roles on `scorpio` and on `fuseki`

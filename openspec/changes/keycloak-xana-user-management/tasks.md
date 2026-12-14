@@ -76,3 +76,8 @@
 - [x] 11.3 Add the theme `xana` (parent `base`; `template.ftl`, `messages/messages_en.properties`, `resources/css/xana.css`, XANA's mark, wordmark and favicons), `keycloak.xanaOperator.loginTheme` (default `xana`) to `helm/values.yaml.gotmpl`, `login_theme` to `keycloak.xanaOperatorSettings`, and its `-s` to the Job. Verified: tests 11.1 and 11.2; the pages render in a throwaway Keycloak 25 with the theme (screenshots of the sign-in and the new-password page).
 - [ ] 11.4 In `helm/README.md`: the theme, the pages it covers, the value, switching it off or to another theme. Verified: scenario "Switching the theme off by the documentation" on k3d, with Marcel's OK.
 - [ ] 11.5 On k3d, only with Marcel's OK: build the Keycloak image, upgrade, and take screenshots of the sign-in, new-password, error and sign-out pages through `xana-operator` with `Keycloak/xana-theme-screenshots.mjs`. Verified: the caller records the outcome.
+
+## 12. Local name resolution of xana.local
+
+- [x] 12.1 `test/setup-local-ingress.sh` resolves `xana.local` (the redirect URI of `xana-operator` on a local platform) and `fuseki.local` in the cluster's CoreDNS, adds `xana.local` to `/etc/hosts`, and replaces its own hosts line instead of appending one on every run (also the lines earlier versions appended); sourcing it only defines its functions. Verified: `test/bats-unit/setup-local-ingress.bats` (6 tests) with a temporary hosts file; shellcheck clean.
+- [ ] 12.2 On k3d, only with Marcel's OK: run the script on a local platform; `getent hosts xana.local` answers the ingress IP, a pod resolves `xana.local`, and a second run leaves one line in `/etc/hosts`.
